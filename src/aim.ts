@@ -1,0 +1,127 @@
+// Turns "a body in the camera picture" into "which part did that shot land on, how far, and who is it".
+// Plain maths, no browser code.
+import type { Zone } from './catalog';
+
+export interface Pt { x: number; y: number; v: number } // picture pixels, v = how sure the detector is
+export interface Body { pts: Pt[]; look: number[] | null }
+
+// MediaPipe body point numbers.
+const NOSE = 0, L_EAR = 7, R_EAR = 8, L_SH = 11, R_SH = 12, L_HIP = 23, R_HIP = 24;
+const LIMBS: [number, number][] = [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]];
+const SEEN = 0.5;
+
+const mid = (a: Pt, b: Pt) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function toSegment(p: { x: number; y: number }, a: Pt, b: Pt): number {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+}
+
+export interface Shape { head: { x: number; y: number; r: number }; torso: { x: number; y: number }[]; size: number; torsoLen: number }
+
+export function shapeOf(b: Body): Shape | null {
+  const p = b.pts;
+  if (p.length < 29 || p[L_SH].v < SEEN || p[R_SH].v < SEEN) return null;
+  const sh = mid(p[L_SH], p[R_SH]), hip = mid(p[L_HIP], p[R_HIP]);
+  const shoulders = dist(p[L_SH], p[R_SH]);
+  const torsoLen = dist(sh, hip);
+  // Sideways the shoulders overlap, so lean on torso length as well.
+  const size = Math.max(shoulders, torsoLen * 0.62);
+  if (size < 6) return null;
+  const face = p[L_EAR].v > SEEN && p[R_EAR].v > SEEN ? mid(p[L_EAR], p[R_EAR]) : p[NOSE];
+  const pad = size * 0.14;
+  const cx = (sh.x + hip.x) / 2;
+  const widen = (q: Pt, half: number) => ({ x: q.x + (q.x >= cx ? 1 : -1) * Math.max(pad, half - Math.abs(q.x - cx)), y: q.y });
+  return {
+    head: { x: face.x, y: face.y, r: size * 0.36 },
+    torso: [widen(p[L_SH], size * 0.4), widen(p[R_SH], size * 0.4), widen(p[R_HIP], size * 0.34), widen(p[L_HIP], size * 0.34)],
+    size, torsoLen,
+  };
+}
+
+function inside(p: { x: number; y: number }, poly: { x: number; y: number }[]): boolean {
+  // Order around the centre first: turned bodies can swap left and right.
+  const c = { x: poly.reduce((n, q) => n + q.x, 0) / poly.length, y: poly.reduce((n, q) => n + q.y, 0) / poly.length };
+  const ring = [...poly].sort((a, b) => Math.atan2(a.y - c.y, a.x - c.x) - Math.atan2(b.y - c.y, b.x - c.x));
+  let yes = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i], b = ring[j];
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) yes = !yes;
+  }
+  return yes;
+}
+
+export function zoneAt(b: Body, x: number, y: number): Zone | null {
+  const s = shapeOf(b);
+  if (!s) return null;
+  const p = { x, y };
+  if (dist(p, s.head) <= s.head.r) return 'head';
+  if (inside(p, s.torso)) return 'torso';
+  for (const [i, j] of LIMBS) {
+    if (b.pts[i].v > SEEN && b.pts[j].v > SEEN && toSegment(p, b.pts[i], b.pts[j]) < s.size * 0.17) return 'limb';
+  }
+  return null;
+}
+
+/** Rough distance from how big the torso looks. An adult torso is about half a metre long. */
+export function metresAway(b: Body, focalPx: number): number {
+  const s = shapeOf(b);
+  if (!s) return 100;
+  return (0.5 * focalPx) / Math.max(s.torsoLen, s.size * 0.9, 1);
+}
+
+// ---- Telling players apart by what they wear -------------------------------------------------
+// Shirt and trousers each become a small colour histogram: 8 hues plus black, grey, white.
+const BINS = 11;
+export const LOOK_SIZE = BINS * 2;
+
+export function colourBins(rgba: ArrayLike<number>): number[] {
+  const h = new Array(BINS).fill(0);
+  let n = 0;
+  for (let i = 0; i + 3 < rgba.length; i += 4) {
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    n++;
+    if (max < 45) { h[8]++; continue; }
+    if (d / max < 0.2) { h[max > 170 ? 10 : 9]++; continue; }
+    let hue = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    hue = (hue / 6) * 8;
+    // Share between neighbours so a small lighting change can't flip the whole result.
+    const lo = Math.floor(hue), f = hue - lo;
+    h[lo % 8] += 1 - f;
+    h[(lo + 1) % 8] += f;
+  }
+  return h.map((v) => Math.round((v / Math.max(1, n)) * 1000) / 1000);
+}
+
+/** 0 = nothing alike, 1 = same outfit. The shirt counts most; trousers are often hidden. */
+export function similarity(a: number[], b: number[]): number {
+  const part = (from: number) => {
+    let s = 0, any = 0;
+    for (let i = from; i < from + BINS; i++) { s += Math.sqrt((a[i] ?? 0) * (b[i] ?? 0)); any += b[i] ?? 0; }
+    return any > 0.1 ? s : null;
+  };
+  const top = part(0) ?? 0;
+  let legsA = 0;
+  for (let i = BINS; i < BINS * 2; i++) legsA += a[i] ?? 0;
+  const legs = legsA > 0.1 ? part(BINS) : null;
+  return legs === null ? top : top * 0.65 + legs * 0.35;
+}
+
+export interface Candidate { id: string; look: number[] | null }
+/**
+ * Who is this body? Null means "a bystander, or can't tell", and the shot counts as a miss.
+ * `strict` is false for a two-player match, where the only other player is the likely answer.
+ */
+export function identify(look: number[] | null, others: Candidate[], strict: boolean): string | null {
+  if (!others.length) return null;
+  if (!strict && others.length === 1 && (!others[0].look || !look)) return others[0].id;
+  if (!look) return null;
+  const scored = others.filter((o) => o.look).map((o) => ({ id: o.id, s: similarity(o.look!, look) })).sort((a, b) => b.s - a.s);
+  if (!scored.length) return null;
+  if (scored[0].s < (strict ? 0.6 : 0.45)) return null;
+  if (scored.length > 1 && scored[0].s - scored[1].s < 0.06) return null;
+  return scored[0].id;
+}

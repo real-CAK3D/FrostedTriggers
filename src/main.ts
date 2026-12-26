@@ -1,0 +1,444 @@
+import '@fontsource/barlow-condensed/500.css';
+import '@fontsource/barlow-condensed/600.css';
+import '@fontsource/barlow-condensed/700.css';
+import './style.css';
+import QRCode from 'qrcode';
+import * as THREE from 'three';
+import { ARMOR, MEDKIT, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId } from './catalog';
+import { act, areEnemies, cantBuy, join, powered, priceOf, ranking, reloadTime, setMode, start, teamScores, type BuyId, type GameEvent, type Pellet, type Player } from './rules';
+import { identify, LOOK_SIZE, metresAway, shapeOf, zoneAt } from './aim';
+import { Camera } from './camera';
+import { hostSession, joinSession, type Handlers, type Session } from './net';
+import { Motion, View } from './view';
+import * as sound from './audio';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const buzz = (p: number | number[]) => { try { navigator.vibrate?.(p); } catch { /* not on iPhone */ } };
+
+const camera = new Camera($<HTMLVideoElement>('video'));
+const view = new View($<HTMLCanvasElement>('view'), camera);
+const motion = new Motion(view);
+const marks = $<HTMLCanvasElement>('marks');
+
+let session: Session | null = null;
+let practice = false;
+let screenName: 'home' | 'lobby' | 'play' | 'results' = 'home';
+let shopOpen = false;
+let held: WeaponId = 'pistol';
+let mag = 0; // shown straight away, then corrected by the host
+let magHoldUntil = 0;
+let nextShot = 0;
+let trigger = false;
+let reloading = false;
+let scan: { id: string; samples: number[][]; next: number } | null = null;
+let qr = '';
+let wake: WakeLockSentinel | null = null;
+
+const me = (): Player | undefined => session?.match.players[session.me];
+const nameOf = (id: string) => (id === session?.me ? 'You' : session?.match.players[id]?.name ?? 'Someone');
+
+function show(s: typeof screenName) {
+  screenName = s;
+  document.body.dataset.screen = s;
+  view.showGun = s === 'play' || s === 'home';
+  if (view.onHome !== (s === 'home')) view.setHome(s === 'home');
+  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); $('scope').hidden = true; }
+}
+let toastTimer = 0;
+function toast(t: string) {
+  $('toast').textContent = t; $('toast').classList.add('on');
+  clearTimeout(toastTimer); toastTimer = window.setTimeout(() => $('toast').classList.remove('on'), 3200);
+}
+const busy = (t: string | null) => { $('busy').hidden = !t; $('busy').textContent = t ?? ''; };
+
+// ---- Getting in and out of a match -----------------------------------------------------------
+const nameBox = $<HTMLInputElement>('name'), codeBox = $<HTMLInputElement>('code');
+nameBox.value = localStorage.getItem('tag-name') ?? '';
+codeBox.value = (new URLSearchParams(location.search).get('join') ?? '').slice(0, 5).toUpperCase();
+
+const handlers: Handlers = {
+  events: (e) => e.forEach(onEvent),
+  changed: refresh,
+  lost: (why) => { leaveMatch(); toast(why); },
+};
+
+async function ready(needPeople: boolean): Promise<boolean> {
+  sound.unlockAudio();
+  const asked = motion.ask(); // must start inside the tap
+  busy('Starting the camera');
+  try { await camera.open(); } catch {
+    if (needPeople) { busy(null); toast('The camera is needed to play. Allow it in your browser settings, then try again.'); return false; }
+    toast('No camera, so the background stays dark.');
+  }
+  await asked;
+  if (needPeople) {
+    busy('Loading player detection. The first time takes a little longer.');
+    try { await camera.loadDetector(); } catch (e) { console.error(e); busy(null); toast('Player detection did not load. Check your internet connection.'); return false; }
+    camera.watch();
+  }
+  return true;
+}
+
+async function enter(open: () => Promise<Session>, people: boolean) {
+  localStorage.setItem('tag-name', nameBox.value.trim());
+  if (!(await ready(people))) return;
+  busy('Connecting');
+  try { session = await open(); } catch (e) { busy(null); camera.rest(); toast((e as Error).message); return; }
+  busy(null);
+  try { wake = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
+  if (/Android/.test(navigator.userAgent)) document.documentElement.requestFullscreen?.().catch(() => {});
+  qr = session.host && session.code ? await QRCode.toDataURL(`${location.origin}${location.pathname}?join=${session.code}`, { margin: 2, width: 264, color: { dark: '#15160f', light: '#f3efe4' } }) : '';
+  if (practice) startPractice();
+  refresh();
+}
+const playerName = () => nameBox.value.trim() || 'Player';
+document.addEventListener('visibilitychange', async () => {
+  if (!document.hidden && session) try { wake = await navigator.wakeLock?.request('screen'); } catch { /* fine */ }
+  if (document.hidden) trigger = false;
+});
+
+function leaveMatch() {
+  session?.close(); session = null; practice = false; scan = null;
+  document.body.classList.remove('scanning'); $('scan').hidden = true;
+  view.clearDrones(); camera.close(); void wake?.release(); wake = null;
+  if (document.fullscreenElement) void document.exitFullscreen();
+  held = 'pistol';
+  show('home');
+}
+
+// ---- Practice: drones play by the same rules as people ---------------------------------------
+interface Drone { yaw: number; pitch: number; metres: number; phase: number; speed: number; shootAt: number }
+const drones = new Map<string, Drone>();
+function startPractice() {
+  drones.clear(); view.clearDrones();
+  const base = motion.heading;
+  session!.direct((m, now) => {
+    m.minutes = 3;
+    m.players[session!.me].team = 1;
+    for (let i = 0; i < 4; i++) {
+      const id = `drone${i}`;
+      join(m, id, `Drone ${i + 1}`);
+      m.players[id].team = 2;
+      drones.set(id, { yaw: base + (i - 1.5) * 0.55, pitch: 0.05 + i * 0.07, metres: 4 + i * 2, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + 6000 + i * 1500 });
+      view.addDrone(id);
+    }
+    return start(m, now);
+  });
+}
+function runDrones() {
+  const s = session!, now = s.now(), t = now / 1000;
+  for (const [id, d] of drones) {
+    const p = s.match.players[id], v = view.drones.get(id)!;
+    const yaw = d.yaw + Math.sin(t * d.speed * 2 + d.phase) * 0.55 + Math.sin(t * d.speed * 0.7) * 0.4, pitch = d.pitch + Math.sin(t * d.speed * 3 + d.phase * 2) * 0.12;
+    v.pos.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(d.metres + Math.sin(t * 0.5 + d.phase));
+    v.obj.visible = !p?.outUntil;
+    if (s.match.phase !== 'live' || !p || p.outUntil || now < d.shootAt) continue;
+    d.shootAt = now + 2600 + Math.random() * 2600;
+    if (shopOpen || me()?.outUntil) continue;
+    const hit = Math.random() < 0.45;
+    view.beam(v.pos, hit);
+    s.direct((m, n) => {
+      m.players[id].guns.pistol!.mag = 5; // drones never run dry
+      return droneShot(m, id, hit, n);
+    });
+  }
+}
+const droneShot = (m: Session['match'], id: string, hit: boolean, n: number): GameEvent[] =>
+  act(m, id, { t: 'fire', weapon: 'pistol', pellets: hit ? [{ targetId: session!.me, zone: 'limb', metres: 14 }] : [] }, n);
+
+// ---- Shooting --------------------------------------------------------------------------------
+let lastAim: { x: number; y: number }[] = [];
+function tryFire() {
+  const p = me(), s = session, now = performance.now();
+  if (!p || !s || s.match.phase !== 'live' || p.outUntil || shopOpen || now < nextShot) return;
+  const w = WEAPONS[held];
+  if (!w.auto) trigger = false;
+  if (reloading) return;
+  if (mag <= 0) { trigger = false; sound.dryFire(); if ((p.guns[held]?.reserve ?? 0) > 0) reload(); else notice('Out of ammo. Buy more in the shop.', 1500); return; }
+  nextShot = now + 60000 / w.rpm;
+  mag--; magHoldUntil = now + 500;
+  const shots = view.shotOffsets(held);
+  lastAim = [];
+  const pellets = shots.map(findTarget).filter((x): x is Pellet => !!x);
+  s.send({ t: 'fire', weapon: held, pellets });
+  view.fire(); sound.gunshot(held); buzz(Math.min(60, 12 + w.damage * w.pellets * 0.35));
+  drawAmmo();
+}
+
+function findTarget(o: { x: number; y: number }): Pellet | null {
+  const f = camera.screenFocal, sx = innerWidth / 2 + Math.tan(o.x) * f, sy = innerHeight / 2 - Math.tan(o.y) * f;
+  lastAim.push({ x: sx, y: sy });
+  if (practice) {
+    const d = view.droneAt(o);
+    if (d) view.burst(d.point, false);
+    return d && { targetId: d.id, zone: d.zone, metres: d.metres };
+  }
+  const others = Object.values(session!.match.players).filter((p) => p.id !== session!.me && p.online);
+  const at = camera.toCamera(sx, sy);
+  for (const b of camera.bodies()) {
+    const zone = zoneAt(b, at.x, at.y);
+    if (!zone) continue;
+    const id = identify(b.look, others, others.length > 1);
+    if (id) return { targetId: id, zone, metres: metresAway(b, camera.focal) };
+  }
+  return null;
+}
+
+function reload() {
+  const p = me();
+  if (!p || reloading || p.outUntil || mag >= WEAPONS[held].mag || !(p.guns[held]?.reserve)) return;
+  session!.send({ t: 'reload' });
+}
+function hold(id: WeaponId) {
+  if (!me()?.guns[id] || id === held) return;
+  session!.send({ t: 'hold', weapon: id });
+  setHeld(id);
+}
+function setHeld(id: WeaponId) {
+  held = id; view.hold(id); view.aiming = false; magHoldUntil = 0; nextShot = performance.now() + 250;
+  mag = me()?.guns[id]?.mag ?? 0;
+  sound.switchSound();
+}
+
+const field = $('field');
+field.addEventListener('pointerdown', (e) => { if (e.button === 2) { view.aiming = true; return; } sound.unlockAudio(); trigger = true; tryFire(); });
+const release = (e: PointerEvent) => { if (e.button === 2) view.aiming = false; else trigger = false; };
+addEventListener('pointerup', release); addEventListener('pointercancel', release);
+addEventListener('contextmenu', (e) => e.preventDefault());
+addEventListener('keydown', (e) => {
+  if (screenName !== 'play' || e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === 'r') reload(); else if (k === 'b') openShop(!shopOpen); else if (k === 'q') swap(); else if (k === 'escape') openShop(false);
+  else if (/^[1-6]$/.test(k)) hold(WEAPON_ORDER[+k - 1]);
+});
+const owned = () => WEAPON_ORDER.filter((w) => me()?.guns[w]);
+const swap = () => { const o = owned(); hold(o[(o.indexOf(held) + 1) % o.length]); };
+
+// ---- What happened ---------------------------------------------------------------------------
+let noticeTimer = 0;
+function notice(t: string, ms = 1800) { $('notice').textContent = t; clearTimeout(noticeTimer); noticeTimer = window.setTimeout(() => ($('notice').textContent = ''), ms); }
+function feed(t: string) {
+  const d = document.createElement('div'); d.textContent = t; $('feed').prepend(d);
+  while ($('feed').children.length > 4) $('feed').lastChild!.remove();
+  setTimeout(() => d.remove(), 5000);
+}
+function hitMark(e: Extract<GameEvent, { t: 'hit' }>) {
+  const kind = e.out ? 'out' : e.zone === 'head' ? 'head' : e.armor ? 'armor' : 'hit';
+  const at = lastAim.length === 1 ? lastAim[0] : { x: innerWidth / 2, y: innerHeight / 2 };
+  const dx = at.x - innerWidth / 2, dy = at.y - innerHeight / 2;
+  const m = $('marker'); m.className = kind;
+  m.animate([{ opacity: 1, transform: `translate(${dx}px,${dy}px) scale(${e.out ? 1.8 : 1.35})` }, { opacity: 1, transform: `translate(${dx}px,${dy}px) scale(1)`, offset: 0.35 }, { opacity: 0, transform: `translate(${dx}px,${dy}px) scale(1)` }], { duration: e.out ? 520 : 260 });
+  const n = document.createElement('b'); n.className = kind; n.textContent = String(e.damage); $('numbers').append(n);
+  const x = dx + 26 + Math.random() * 26, y = dy - 26 - Math.random() * 16;
+  n.animate([{ transform: `translate(${x}px,${y}px)`, opacity: 1 }, { transform: `translate(${x + 8}px,${y - 46}px)`, opacity: 0 }], { duration: 850, easing: 'ease-out' }).onfinish = () => n.remove();
+  sound.hitSound(kind);
+}
+function onEvent(e: GameEvent) {
+  const mine = session?.me ?? 'p1';
+  if (e.t === 'hit') {
+    if (e.from === mine) {
+      hitMark(e);
+      if (e.out) { notice(`${nameOf(e.to)} is out${e.zone === 'head' ? ', headshot' : ''}`); buzz([30, 40, 60]); const d = view.drones.get(e.to); if (d) view.burst(d.pos, true); }
+    }
+    if (e.to === mine) {
+      sound.hurtSound(); buzz(e.out ? [200, 60, 300] : 90);
+      $('hurt').animate([{ opacity: Math.min(1, 0.4 + e.damage / 60) }, { opacity: 0 }], { duration: 650 });
+      if (e.out) { trigger = false; view.aiming = false; }
+    }
+    if (e.out) feed(`${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}`);
+  } else if (e.t === 'shot') { if (e.from !== mine) sound.gunshot(e.weapon, true); }
+  else if (e.t === 'bought' && e.id === mine) { sound.chime(true); buzz(20); }
+  else if (e.t === 'refused' && e.id === mine) { sound.chime(false); toast(e.why); }
+  else if (e.t === 'back' && e.id === mine) notice('Back in');
+  else if (e.t === 'start') { mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
+  else if (e.t === 'over') { sound.chime(true); buzz(400); }
+}
+
+// ---- Drawing the screens ---------------------------------------------------------------------
+function put(el: HTMLElement, html: string) { if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; } }
+
+function refresh() {
+  const s = session;
+  if (!s) return;
+  const want = s.match.phase === 'live' ? 'play' : s.match.phase === 'over' ? 'results' : 'lobby';
+  if (want !== screenName) { if (want === 'play') stopScan(); show(want); }
+  if (want === 'lobby') lobby(s); else if (want === 'results') results(s); else hud(s);
+}
+
+function lobby(s: Session) {
+  const m = s.match, all = Object.values(m.players), teams = m.mode === 'teams';
+  const needScan = all.length > 2 && all.some((p) => !p.look);
+  const uneven = teams && (!all.some((p) => p.team === 1) || !all.some((p) => p.team === 2));
+  const why = all.length < 2 ? 'Waiting for another player' : uneven ? 'Each team needs a player' : needScan ? 'Scan every outfit first' : '';
+  const option = (label: string, a: string, on: boolean) => `<button class="quiet" data-act="${a}" aria-pressed="${on}">${label}</button>`;
+  put($('lobby'), `
+    <h2>${s.host ? 'Your match' : 'Match lobby'}</h2>
+    ${s.host ? `<div class="code"><img alt="Scan to join" src="${qr}"><div>Others scan this, or type<strong>${s.code}</strong></div></div>` : ''}
+    <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
+    <p class="note">Scanning teaches the game who is who by clothing. With three or more players, wear clearly different colours.</p>
+    ${s.host ? `<h3>Match</h3><div class="row">${option('Everyone for themselves', 'mode:solo', !teams)}${option('Teams', 'mode:teams', teams)}</div><div class="row" style="margin-top:10px">${RULES.matchMinutes.map((n) => option(`${n} min`, `mins:${n}`, m.minutes === n)).join('')}</div>` : ''}
+    <div class="actions">${s.host ? `<button class="big" data-act="start" ${why ? 'disabled' : ''}>${why || 'Start match'}</button>` : '<p>The host starts the match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
+}
+
+function results(s: Session) {
+  const list = ranking(s.match), teams = s.match.mode === 'teams', [a, b] = teamScores(s.match), my = me();
+  const title = practice ? 'Practice over' : teams ? (a === b ? 'Tie game' : `${a > b ? 'Orange' : 'Blue'} team wins`) : list[0]?.id === s.me ? 'You win' : `${esc(list[0]?.name ?? '')} wins`;
+  put($('results'), `<h2>${title}</h2>${teams ? `<p class="lead"><span class="t1">Orange ${a}</span>, <span class="t2">Blue ${b}</span></p>` : ''}
+    <table><thead><tr><th>Player</th><th>Score</th><th>Tags</th><th>Outs</th><th>Accuracy</th></tr></thead><tbody>${list.filter((p) => !drones.has(p.id) || !practice).map((p) => `<tr class="${p.id === s.me ? 'me' : ''}"><td>${esc(p.name)}</td><td>${p.score}</td><td>${p.tags}</td><td>${p.outs}</td><td>${p.shots ? Math.round((p.hits / p.shots) * 100) : 0}%</td></tr>`).join('')}</tbody></table>
+    <p class="lead">${my?.headshots ?? 0} ${my?.headshots === 1 ? 'headshot' : 'headshots'}</p>
+    <div class="actions">${practice || s.host ? `<button class="big" data-act="again">Play again</button>` : '<p>The host can start another match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
+}
+
+function drawAmmo() {
+  const p = me(); if (!p) return;
+  $('mag').textContent = String(mag); $('reserve').textContent = `/ ${p.guns[held]?.reserve ?? 0}`;
+  $('reload').classList.toggle('low', mag <= WEAPONS[held].mag * 0.25);
+}
+function bar(sel: string, v: number, max: number) {
+  const el = document.querySelector<HTMLElement>(sel)!;
+  (el.children[0] as HTMLElement).style.transform = `scaleX(${v / max})`; el.children[1].textContent = String(v);
+  return el;
+}
+function hud(s: Session) {
+  const p = me(); if (!p) return;
+  if (p.held !== held && (performance.now() > nextShot || !p.guns[held])) setHeld(p.held);
+  const busyNow = p.reloadUntil > s.now();
+  if (busyNow && !reloading) { view.startReload(p.reloadUntil - s.now()); sound.reloadSound(reloadTime(p, s.now())); }
+  if (!busyNow && reloading) { view.stopReload(); magHoldUntil = 0; }
+  reloading = busyNow;
+  if (performance.now() > magHoldUntil && p.held === held) mag = p.guns[held]!.mag;
+  drawAmmo();
+  $('reload').classList.toggle('busy', reloading);
+  $('reload').lastElementChild!.textContent = reloading ? 'Reloading' : 'Reload';
+  bar('.bar.health', p.health, RULES.health).classList.toggle('low', p.health <= 30);
+  bar('.bar.armor', p.armor, RULES.maxArmor).hidden = p.armor <= 0;
+  $('points').textContent = String(p.points);
+  $('swap').textContent = WEAPONS[held].name; $('swap').hidden = owned().length < 2;
+  if (s.match.mode === 'teams') { const [a, b] = teamScores(s.match); put($('scoreline'), `<span class="t1">Orange ${a}</span><br><span class="t2">Blue ${b}</span>`); }
+  else put($('scoreline'), `Score ${p.score}<br>Tags ${p.tags}`);
+  if (shopOpen) drawShop();
+}
+
+function openShop(on: boolean) { shopOpen = on; $('shop').hidden = !on; $('hud').hidden = on; if (on) { trigger = false; view.aiming = false; drawShop(); } }
+function drawShop() {
+  const p = me(), s = session; if (!p || !s) return;
+  const item = (id: BuyId, name: string, info: string) => { const why = cantBuy(p, id, s.now()); return `<div class="item"><div><strong>${name}</strong><small>${info}</small></div><button data-act="buy:${id}" ${why ? 'disabled' : ''}>${why && !why.startsWith('Need') ? why : priceOf(id)}</button></div>`; };
+  const top = $('shop').scrollTop;
+  put($('shop'), `<header><b>${p.points} points</b><button data-act="shop">Back to the match</button></header>
+    <h3>Ammo</h3><div class="goods">${owned().map((w) => item(`ammo:${w}`, `${WEAPONS[w].name} magazine`, `${WEAPONS[w].mag} rounds. You carry ${p.guns[w]!.reserve} of ${WEAPONS[w].maxReserve}.`)).join('')}</div>
+    <h3>Armor and health</h3><div class="goods">${item('armor:light', ARMOR.light.name, `${ARMOR.light.amount} armor`)}${item('armor:heavy', ARMOR.heavy.name, `${ARMOR.heavy.amount} armor`)}${item('medkit', MEDKIT.name, `Restores ${MEDKIT.amount} health`)}</div>
+    <h3>Power-ups</h3><div class="goods">${POWER_ORDER.filter((id) => !(practice && id === 'radar')).map((id) => item(`power:${id}`, POWERS[id].name, `${POWERS[id].blurb} for ${POWERS[id].ms / 1000} seconds`)).join('')}</div>
+    <h3>Weapons</h3><div class="goods">${WEAPON_ORDER.filter((w) => w !== 'pistol').map((w) => { const g = WEAPONS[w]; return item(`gun:${w}`, g.name, `${g.kind}. Damage ${g.damage}${g.pellets > 1 ? ` x ${g.pellets}` : ''}, ${g.rpm} a minute, ${g.mag} rounds, best within ${g.range} m.`); }).join('')}</div>
+    <div class="actions"><button class="quiet" data-act="leave">Leave the match</button></div>`);
+  $('shop').scrollTop = top;
+}
+
+// ---- Outfit scan -----------------------------------------------------------------------------
+function stopScan() { scan = null; $('scan').hidden = true; document.body.classList.remove('scanning'); }
+function runScan(now: number) {
+  if (!scan || now < scan.next) return;
+  scan.next = now + 150;
+  const c = camera.toCamera(innerWidth / 2, innerHeight / 2);
+  const near = camera.bodies().filter((b) => b.look).map((b) => ({ b, s: shapeOf(b)! })).sort((a, b) => Math.hypot(a.s.head.x - c.x, a.s.head.y - c.y) / a.s.size - Math.hypot(b.s.head.x - c.x, b.s.head.y - c.y) / b.s.size)[0];
+  const who = session!.match.players[scan.id];
+  if (!who) { stopScan(); return; }
+  if (near) scan.samples.push(near.b.look!);
+  $('scan').querySelector('p')!.textContent = near ? `Hold still on ${who.name}` : `Point at ${who.name} from a few steps back, head to knees`;
+  $('scan').querySelector<HTMLElement>('.meter i')!.style.width = `${(scan.samples.length / 10) * 100}%`;
+  if (scan.samples.length < 10) return;
+  const look = Array.from({ length: LOOK_SIZE }, (_, i) => scan!.samples.reduce((n, v) => n + v[i], 0) / scan!.samples.length);
+  session!.send({ t: 'scan', id: scan.id, look });
+  toast(`${who.name} is scanned`); buzz(40); stopScan();
+}
+
+// ---- Buttons ---------------------------------------------------------------------------------
+$('joinform').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const code = codeBox.value.trim().toUpperCase();
+  if (code.length !== 5) { toast('Match codes have five letters.'); return; }
+  void enter(() => joinSession(code, playerName(), handlers), true);
+});
+document.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+  if (!b) return;
+  const [a, ...rest] = b.dataset.act!.split(':'), arg = rest.join(':'), s = session;
+  if (a === 'host') { practice = false; void enter(() => hostSession(playerName(), handlers, true), true); }
+  if (a === 'practice') { practice = true; void enter(() => hostSession(playerName(), handlers, false), false); }
+  if (!s) return;
+  if (a === 'leave') leaveMatch();
+  if (a === 'mode') s.direct((m) => setMode(m, arg as 'solo' | 'teams'));
+  if (a === 'mins') s.direct((m) => { m.minutes = Number(arg); });
+  if (a === 'team') s.send({ t: 'team', team: me()?.team === 1 ? 2 : 1 });
+  if (a === 'start') s.direct((m, now) => start(m, now));
+  if (a === 'again') { if (practice) startPractice(); else s.direct((m) => { m.phase = 'lobby'; for (const p of Object.values(m.players)) if (!p.online) delete m.players[p.id]; }); }
+  if (a === 'scan') { scan = { id: arg, samples: [], next: 0 }; document.body.classList.add('scanning'); $('scan').hidden = false; }
+  if (a === 'scanstop') stopScan();
+  if (a === 'shop') openShop(!shopOpen);
+  if (a === 'buy') s.send({ t: 'buy', item: arg as BuyId });
+  if (a === 'reload') reload();
+  if (a === 'swap') swap();
+  if (a === 'aim') view.aiming = !view.aiming;
+});
+
+// ---- Every frame -----------------------------------------------------------------------------
+let slow = 0;
+function frame() {
+  requestAnimationFrame(frame);
+  const now = performance.now(), s = session;
+  motion.frame();
+  if (s && practice && drones.size) runDrones();
+  if (trigger) tryFire();
+  view.frame();
+  camera.video.style.transform = camera.zoom > 1.001 ? `scale(${camera.zoom})` : '';
+  if (scan) runScan(now);
+  if (now - slow > 80) { slow = now; if (screenName === 'play' && s) everySoOften(s); else drawMarks(!!scan); }
+}
+function everySoOften(s: Session) {
+  const p = me(); if (!p) return;
+  const left = Math.max(0, Math.ceil((s.match.endsAt - s.now()) / 1000));
+  $('clock').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  const out = p.outUntil > 0; $('out').hidden = !out;
+  if (out) put($('out'), `You are out<strong>${Math.max(1, Math.ceil((p.outUntil - s.now()) / 1000))}</strong>`);
+  put($('powers'), [p.safeUntil > s.now() ? 'Protected' : '', ...POWER_ORDER.filter((id) => powered(p, id, s.now())).map((id) => `${POWERS[id].name} ${Math.ceil((p.powers[id]! - s.now()) / 1000)}`)].filter(Boolean).join('<br>'));
+  $('scope').hidden = !view.scoped;
+  $('aimbtn').setAttribute('aria-pressed', String(view.aiming));
+  const w = WEAPONS[held], c = $('cross');
+  c.style.setProperty('--gap', `${Math.max(4, Math.min(90, camera.screenFocal * (w.spread + Math.abs(view.kick))))}px`);
+  c.style.display = view.scoped ? 'none' : ''; c.classList.toggle('ads', view.aiming);
+  const mid = camera.toCamera(innerWidth / 2, innerHeight / 2);
+  c.classList.toggle('on', practice ? !!view.droneAt({ x: 0, y: 0 }) : camera.bodies().some((b) => zoneAt(b, mid.x, mid.y)));
+  drawMarks(!practice && powered(p, 'radar', s.now()));
+  // Point to the nearest drone when none is in view.
+  let near: { x: number; y: number; ahead: boolean } | null = null, best = 1e9;
+  if (practice) for (const [id, d] of view.drones) {
+    if (s.match.players[id]?.outUntil || !areEnemies(p, s.match.players[id])) continue;
+    const q = view.screenOf(d.pos), off = q.ahead ? Math.hypot(q.x - innerWidth / 2, q.y - innerHeight / 2) : 1e6 + Math.abs(q.x);
+    if (off < best) { best = off; near = q; }
+  }
+  const seen = !near || (near.ahead && near.x > 0 && near.x < innerWidth && near.y > 0 && near.y < innerHeight);
+  $('arrow').hidden = seen;
+  if (!seen && near) {
+    const right = near.x > innerWidth / 2; // left and right stay true even behind you
+    $('arrow').style.cssText = `top:38%;${right ? 'right:34px' : 'left:34px;transform:scaleX(-1)'}`;
+  }
+}
+function drawMarks(on: boolean) {
+  const g = marks.getContext('2d')!;
+  if (marks.width !== innerWidth || marks.height !== innerHeight) { marks.width = innerWidth; marks.height = innerHeight; }
+  g.clearRect(0, 0, marks.width, marks.height);
+  if (!on) return;
+  g.strokeStyle = '#ff6a13'; g.lineCap = g.lineJoin = 'round'; g.globalAlpha = 0.75;
+  for (const b of camera.bodies(600)) {
+    const sh = shapeOf(b)!, k = camera.scale, h = camera.toScreen(sh.head);
+    g.lineWidth = 3; g.beginPath(); g.arc(h.x, h.y, sh.head.r * k, 0, 7); g.stroke();
+    g.beginPath(); sh.torso.forEach((q, i) => { const p = camera.toScreen(q); if (i) g.lineTo(p.x, p.y); else g.moveTo(p.x, p.y); }); g.closePath(); g.stroke();
+    g.lineWidth = Math.max(3, sh.size * k * 0.12);
+    for (const [i, j] of [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]]) if (b.pts[i].v > 0.5 && b.pts[j].v > 0.5) { const p = camera.toScreen(b.pts[i]), q = camera.toScreen(b.pts[j]); g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x, q.y); g.stroke(); }
+  }
+}
+
+show('home');
+frame();
+if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, THREE, get session() { return session; }, me, zoneAt } });
+if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');

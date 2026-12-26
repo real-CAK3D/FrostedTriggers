@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>CAK3D Tag</title>
+<meta name="description" content="Laser tag through your phone camera.">
+<meta name="theme-color" content="#15160f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icon-192.png">
+</head>
+<body data-screen="home">
+<video id="video" playsinline muted></video>
+<canvas id="marks"></canvas>
+<canvas id="view"></canvas>
+<div id="scope" hidden><i></i></div>
+<div id="hurt"></div>
+<div id="field"></div>
+
+<main id="home" class="screen">
+  <h1>CAK3D<br>Tag</h1>
+  <p class="lead">Laser tag through your phone camera.</p>
+  <form id="joinform">
+    <label>Your name<input id="name" maxlength="14" autocomplete="nickname" enterkeyhint="done"></label>
+    <button type="button" class="big" data-act="host">Host a match</button>
+    <div class="row"><input id="code" maxlength="5" placeholder="Match code" aria-label="Match code" autocapitalize="characters" autocomplete="off" spellcheck="false"><button type="submit">Join</button></div>
+    <button type="button" class="quiet" data-act="practice">Practice against drones</button>
+  </form>
+  <p class="note">Play in a safe, open space away from roads, and tell people nearby what you are doing. Your camera picture stays on your phone.</p>
+</main>
+
+<section id="lobby" class="screen"></section>
+<section id="results" class="screen"></section>
+
+<div id="hud">
+  <div id="top"><div id="scoreline"></div><div id="clock"></div><div id="feed" aria-live="polite"></div></div>
+  <div id="cross"><i></i><i></i><i></i><i></i><b></b></div>
+  <div id="marker"><i></i><i></i><i></i><i></i></div>
+  <div id="numbers"></div>
+  <div id="arrow" hidden></div>
+  <div id="notice"></div>
+  <div id="out" hidden></div>
+  <div id="left">
+    <div id="powers"></div>
+    <div class="bar armor"><i></i><span></span></div>
+    <div class="bar health"><i></i><span></span></div>
+    <button data-act="shop"><b id="points">0</b> Shop</button>
+  </div>
+  <div id="right">
+    <button id="aimbtn" data-act="aim">Aim</button>
+    <button id="swap" data-act="swap"></button>
+    <button id="reload" data-act="reload"><span id="mag">0</span><small id="reserve">0</small><em>Reload</em></button>
+  </div>
+</div>
+
+<section id="shop" hidden></section>
+<div id="scan" hidden><p></p><div class="meter"><i></i></div><button data-act="scanstop">Cancel</button></div>
+<div id="busy" hidden></div>
+<div id="toast" role="status"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
