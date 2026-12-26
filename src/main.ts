@@ -1,3 +1,4 @@
+import { credits } from './credits';
 import '@fontsource/barlow-condensed/500.css';
 import '@fontsource/barlow-condensed/600.css';
 import '@fontsource/barlow-condensed/700.css';
@@ -7,6 +8,7 @@ import * as THREE from 'three';
 import { ARMOR, MEDKIT, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId } from './catalog';
 import { act, areEnemies, cantBuy, join, powered, priceOf, ranking, reloadTime, setMode, start, teamScores, type BuyId, type GameEvent, type Pellet, type Player } from './rules';
 import { identify, LOOK_SIZE, metresAway, shapeOf, zoneAt } from './aim';
+import { KINDS, launchFor, len, THROW, THROWN, type Kind, type Vec } from './field';
 import { Camera } from './camera';
 import { hostSession, joinSession, type Handlers, type Session } from './net';
 import { Motion, View } from './view';
@@ -43,7 +45,7 @@ function show(s: typeof screenName) {
   document.body.dataset.screen = s;
   view.showGun = s === 'play' || s === 'home';
   if (view.onHome !== (s === 'home')) view.setHome(s === 'home');
-  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); $('scope').hidden = true; }
+  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); letGo(false); view.clearGrenades(); $('scope').hidden = true; }
 }
 let toastTimer = 0;
 function toast(t: string) {
@@ -85,11 +87,15 @@ async function enter(open: () => Promise<Session>, people: boolean) {
   if (!(await ready(people))) return;
   busy('Connecting');
   try { session = await open(); } catch (e) { busy(null); camera.rest(); toast((e as Error).message); return; }
+  busy('Loading weapons');
+  try { await view.load('pistol'); } catch { session.close(); session = null; busy(null); toast('The weapons did not load. Check your internet connection.'); return; }
+  void (async () => { for (const w of WEAPON_ORDER) await view.load(w).catch(() => {}); })();
   busy(null);
   try { wake = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
   if (/Android/.test(navigator.userAgent)) document.documentElement.requestFullscreen?.().catch(() => {});
   qr = session.host && session.code ? await QRCode.toDataURL(`${location.origin}${location.pathname}?join=${session.code}`, { margin: 2, width: 264, color: { dark: '#15160f', light: '#f3efe4' } }) : '';
-  if (practice) startPractice();
+  motion.useCompass = !practice;
+  if (practice) { view.north = 0; motion.compass = false; startPractice(); }
   refresh();
 }
 const playerName = () => nameBox.value.trim() || 'Player';
@@ -101,14 +107,14 @@ document.addEventListener('visibilitychange', async () => {
 function leaveMatch() {
   session?.close(); session = null; practice = false; scan = null;
   document.body.classList.remove('scanning'); $('scan').hidden = true;
-  view.clearDrones(); camera.close(); void wake?.release(); wake = null;
+  view.clearDrones(); view.clearGrenades(); camera.close(); void wake?.release(); wake = null;
   if (document.fullscreenElement) void document.exitFullscreen();
   held = 'pistol';
   show('home');
 }
 
 // ---- Practice: drones play by the same rules as people ---------------------------------------
-interface Drone { yaw: number; pitch: number; metres: number; phase: number; speed: number; shootAt: number }
+interface Drone { yaw: number; pitch: number; metres: number; phase: number; speed: number; shootAt: number; throwAt: number }
 const drones = new Map<string, Drone>();
 function startPractice() {
   drones.clear(); view.clearDrones();
@@ -120,7 +126,7 @@ function startPractice() {
       const id = `drone${i}`;
       join(m, id, `Drone ${i + 1}`);
       m.players[id].team = 2;
-      drones.set(id, { yaw: base + (i - 1.5) * 0.55, pitch: 0.05 + i * 0.07, metres: 4 + i * 2, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + 6000 + i * 1500 });
+      drones.set(id, { yaw: base + (i - 1.5) * 0.55, pitch: 0.05 + i * 0.07, metres: 4 + i * 2, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + 6000 + i * 1500, throwAt: now + 11000 + i * 9000 });
       view.addDrone(id);
     }
     return start(m, now);
@@ -133,6 +139,13 @@ function runDrones() {
     const yaw = d.yaw + Math.sin(t * d.speed * 2 + d.phase) * 0.55 + Math.sin(t * d.speed * 0.7) * 0.4, pitch = d.pitch + Math.sin(t * d.speed * 3 + d.phase * 2) * 0.12;
     v.pos.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(d.metres + Math.sin(t * 0.5 + d.phase));
     v.obj.visible = !p?.outUntil;
+    s.field?.report(id, { t: 'where', home: null, pos: [v.pos.x + motion.pos[0], -v.pos.z + motion.pos[1]], acc: 1, sees: [] }, now);
+    s.field?.sight(s.me, id, Math.atan2(-v.pos.x, -v.pos.z), Math.hypot(v.pos.x, v.pos.z), now);
+    if (s.match.phase === 'live' && p && !p.outUntil && now > d.throwAt && !shopOpen && !me()?.outUntil) {
+      d.throwAt = now + 26000 + Math.random() * 12000;
+      s.match.players[id].throws.frag = 1;
+      s.as?.(id, { t: 'throw', kind: 'frag', yaw: Math.atan2(v.pos.x, v.pos.z), launch: launchFor(Math.hypot(v.pos.x, v.pos.z) - 1) });
+    }
     if (s.match.phase !== 'live' || !p || p.outUntil || now < d.shootAt) continue;
     d.shootAt = now + 2600 + Math.random() * 2600;
     if (shopOpen || me()?.outUntil) continue;
@@ -161,7 +174,8 @@ function tryFire() {
   const shots = view.shotOffsets(held);
   lastAim = [];
   const pellets = shots.map(findTarget).filter((x): x is Pellet => !!x);
-  s.send({ t: 'fire', weapon: held, pellets });
+  s.send({ t: 'fire', weapon: held, pellets, yaw: motion.yaw, pitch: motion.pitch });
+  shots.forEach((o, i) => { if (i < 4) view.ownTracer(o, pellets[0]?.metres ?? 45); });
   view.fire(); sound.gunshot(held); buzz(Math.min(60, 12 + w.damage * w.pellets * 0.35));
   drawAmmo();
 }
@@ -209,9 +223,83 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 addEventListener('keydown', (e) => {
   if (screenName !== 'play' || e.repeat) return;
   const k = e.key.toLowerCase();
+  if (k === 'g') cook(); else if (k === 'f') nextKind();
+  const go = { w: 0, a: Math.PI / 2, s: Math.PI, d: -Math.PI / 2 }[k]; if (go !== undefined && !motion.live) motion.step(1, go);
   if (k === 'r') reload(); else if (k === 'b') openShop(!shopOpen); else if (k === 'q') swap(); else if (k === 'escape') openShop(false);
   else if (/^[1-6]$/.test(k)) hold(WEAPON_ORDER[+k - 1]);
 });
+// ---- Grenades: hold the button to see the arc, tilt the phone to move it, let go to throw --------
+const fragButton = $<HTMLButtonElement>('frag');
+let cooking = false;
+let kind: Kind = 'frag';
+const carrying = () => KINDS.filter((k) => (me()?.throws[k] ?? 0) > 0);
+const nextKind = () => { const c = carrying(); if (c.length) kind = c[(c.indexOf(kind) + 1) % c.length]; sound.switchSound(); refresh(); };
+const launchNow = () => Math.min(0.75, motion.pitch + THROW.lift);
+function cook() { const p = me(); if (!p || p.outUntil || p.throws[kind] < 1 || shopOpen) return; cooking = true; trigger = false; view.aiming = false; fragButton.classList.add('held'); sound.pinSound(); buzz(25); }
+function letGo(really: boolean) {
+  if (!cooking) return;
+  cooking = false; fragButton.classList.remove('held'); view.showArc(null);
+  if (really && session) { session.send({ t: 'throw', kind, yaw: motion.yaw, launch: launchNow() }); buzz(40); }
+}
+fragButton.addEventListener('pointerdown', (e) => { fragButton.setPointerCapture(e.pointerId); cook(); });
+fragButton.addEventListener('pointerup', (e) => { const r = fragButton.getBoundingClientRect(); letGo(e.clientX > r.left - 70 && e.clientX < r.right + 70 && e.clientY > r.top - 70 && e.clientY < r.bottom + 70); });
+fragButton.addEventListener('pointercancel', () => letGo(false));
+addEventListener('keyup', (e) => { if (e.key.toLowerCase() === 'g') letGo(true); });
+
+/** Somebody else fired: show it coming from where they are. */
+function incoming(e: Extract<GameEvent, { t: 'shot' }>) {
+  const s = session!;
+  if (e.yaw === undefined || e.pitch === undefined) return;
+  const hitMe = !!e.hit?.includes(s.me);
+  let at: Vec | undefined = e.rel?.[s.me];
+  if (!at && hitMe) at = [Math.sin(e.yaw) * 10, -Math.cos(e.yaw) * 10]; // from opposite the way they faced
+  if (!at) return;
+  const far = Math.max(1.5, len(at)), from = view.place(at[0], at[1], -0.15);
+  if (len(at) < 1.5) from.setLength(1.5);
+  const way = view.place(-Math.sin(e.yaw) * Math.cos(e.pitch), Math.cos(e.yaw) * Math.cos(e.pitch), Math.sin(e.pitch));
+  const to = hitMe ? new THREE.Vector3(0.08, -0.25, -0.1).applyQuaternion(view.look) : from.clone().addScaledVector(way, far + 25);
+  view.muzzleFlash(from); view.tracer(from, to, true);
+  // How close did it pass?
+  const past = from.clone().addScaledVector(way, Math.max(0, -from.dot(way)));
+  if (hitMe || (from.dot(way) < 0 && past.length() < 2.5)) sound.whizz(THREE.MathUtils.clamp(past.applyQuaternion(view.look.clone().invert()).x, -1, 1));
+}
+
+/** Tells the host where this phone is and who it can see. */
+let sentWhere = 0;
+function tellWhere(now: number) {
+  if (now - sentWhere < 250 || !session) return;
+  sentWhere = now;
+  const s = session, others = Object.values(s.match.players).filter((p) => p.id !== s.me && p.online), sees = [];
+  if (!practice && s.match.phase === 'live') for (const b of camera.bodies(300)) {
+    const id = identify(b.look, others, others.length > 1), sh = shapeOf(b);
+    if (id && sh) sees.push({ id, yaw: motion.yaw - Math.atan2((sh.torso[0].x + sh.torso[2].x) / 2 - camera.video.videoWidth / 2, camera.focal), metres: metresAway(b, camera.focal) });
+  }
+  s.send({ t: 'where', home: motion.gps?.home ?? null, pos: motion.pos, acc: motion.gps?.acc ?? 999, sees });
+}
+
+/** Flashbang: a white screen that fades. Much weaker if you were facing away. */
+let flashAt: Vec | null = null;
+function blinded(power: number) {
+  const away = flashAt ? Math.abs(Math.atan2(Math.sin(Math.atan2(-flashAt[0], flashAt[1]) - motion.yaw), Math.cos(Math.atan2(-flashAt[0], flashAt[1]) - motion.yaw))) : 0;
+  const felt = power * (away > 1.6 ? 0.3 : away > 0.9 ? 0.65 : 1);
+  trigger = false; view.aiming = false; letGo(false);
+  $('white').animate([{ opacity: Math.min(1, felt * 1.5) }, { opacity: Math.min(1, felt * 1.3), offset: 0.35 }, { opacity: 0 }], { duration: 900 + felt * 3600, easing: 'ease-in' });
+  sound.flashSound(3, felt); buzz([120, 40, 200]);
+}
+
+/** Warns about the nearest grenade and points at it. */
+let beepAt = 0;
+function warn(near: ReturnType<View['runGrenades']>, now: number) {
+  const box = $('danger'), show = !!near && near.metres < THROWN[near.kind].radius + 4 && !me()?.outUntil;
+  box.hidden = !show;
+  if (!show || !near) return;
+  const inside = near.metres < THROWN[near.kind].radius, a = Math.atan2(-near.x, near.y) - motion.yaw;
+  box.classList.toggle('safe', !inside);
+  (box.children[0] as HTMLElement).style.transform = `rotate(${-a}rad) translateY(-64px)`;
+  put(box.children[1] as HTMLElement, `${near.kind === 'frag' ? 'Grenade' : near.kind === 'flash' ? 'Flashbang' : near.burning ? 'Fire' : 'Molotov'} ${near.metres.toFixed(0)} m<br>${!inside ? 'Stay back' : near.kind === 'flash' ? 'Look away' : 'Get away'}`);
+  if (inside && now > beepAt) { beepAt = now + 90 + near.metres * 55; sound.dangerBeep(); buzz(35); }
+}
+
 const owned = () => WEAPON_ORDER.filter((w) => me()?.guns[w]);
 const swap = () => { const o = owned(); hold(o[(o.indexOf(held) + 1) % o.length]); };
 
@@ -237,17 +325,21 @@ function hitMark(e: Extract<GameEvent, { t: 'hit' }>) {
 function onEvent(e: GameEvent) {
   const mine = session?.me ?? 'p1';
   if (e.t === 'hit') {
-    if (e.from === mine) {
+    if (e.from === mine && e.to !== mine) {
+      if (e.weapon in THROWN) lastAim = [];
       hitMark(e);
       if (e.out) { notice(`${nameOf(e.to)} is out${e.zone === 'head' ? ', headshot' : ''}`); buzz([30, 40, 60]); const d = view.drones.get(e.to); if (d) view.burst(d.pos, true); }
     }
     if (e.to === mine) {
       sound.hurtSound(); buzz(e.out ? [200, 60, 300] : 90);
       $('hurt').animate([{ opacity: Math.min(1, 0.4 + e.damage / 60) }, { opacity: 0 }], { duration: 650 });
-      if (e.out) { trigger = false; view.aiming = false; }
+      if (e.out) { trigger = false; view.aiming = false; letGo(false); }
     }
-    if (e.out) feed(`${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}`);
-  } else if (e.t === 'shot') { if (e.from !== mine) sound.gunshot(e.weapon, true); }
+    if (e.out) feed(e.from === e.to ? `${nameOf(e.to)} got caught in ${e.to === mine ? 'your' : 'their'} own ${e.weapon === 'fire' ? 'fire' : 'grenade'}` : `${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}${e.weapon === 'frag' ? ' with a grenade' : e.weapon === 'fire' ? ' with fire' : ''}`);
+  } else if (e.t === 'shot') { if (e.from !== mine) { sound.gunshot(e.weapon, true); incoming(e); } }
+  else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.yaw, e.launch, motion.pos); if (e.from !== mine) sound.pinSound(); }
+  else if (e.t === 'flashed') { if (e.to === mine) blinded(e.power); else { if (e.from === mine) feed(`You blinded ${nameOf(e.to)}`); const d = drones.get(e.to); if (d && practice) d.shootAt = d.throwAt = Math.max(d.shootAt, session!.now() + 5000 * e.power); } }
+  else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n); if (e.kind === 'flash') sound.flashSound(d ?? 40, 0); else if (e.kind === 'fire') sound.fireSound(d ?? 40); else sound.explosion(d ?? 40); if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
   else if (e.t === 'bought' && e.id === mine) { sound.chime(true); buzz(20); }
   else if (e.t === 'refused' && e.id === mine) { sound.chime(false); toast(e.why); }
   else if (e.t === 'back' && e.id === mine) notice('Back in');
@@ -277,6 +369,7 @@ function lobby(s: Session) {
     ${s.host ? `<div class="code"><img alt="Scan to join" src="${qr}"><div>Others scan this, or type<strong>${s.code}</strong></div></div>` : ''}
     <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
     <p class="note">Scanning teaches the game who is who by clothing. With three or more players, wear clearly different colours.</p>
+    <h3>Location</h3>${motion.gps ? `<p>On, accurate to about ${Math.round(motion.gps.acc)} m.</p>` : `<button class="quiet" data-act="gps">Turn on location</button><p class="note" style="margin-top:8px">Grenades and incoming fire use it to know where everyone is. It is shared only with players in this match. Best outdoors.</p>`}
     ${s.host ? `<h3>Match</h3><div class="row">${option('Everyone for themselves', 'mode:solo', !teams)}${option('Teams', 'mode:teams', teams)}</div><div class="row" style="margin-top:10px">${RULES.matchMinutes.map((n) => option(`${n} min`, `mins:${n}`, m.minutes === n)).join('')}</div>` : ''}
     <div class="actions">${s.host ? `<button class="big" data-act="start" ${why ? 'disabled' : ''}>${why || 'Start match'}</button>` : '<p>The host starts the match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
 }
@@ -314,6 +407,9 @@ function hud(s: Session) {
   bar('.bar.health', p.health, RULES.health).classList.toggle('low', p.health <= 30);
   bar('.bar.armor', p.armor, RULES.maxArmor).hidden = p.armor <= 0;
   $('points').textContent = String(p.points);
+  if (!cooking && p.throws[kind] < 1) kind = carrying()[0] ?? kind;
+  $('frags').textContent = `${THROWN[kind].short} ${p.throws[kind]}`; fragButton.disabled = p.throws[kind] < 1 || p.outUntil > 0;
+  $('nextkind').hidden = carrying().length < 2;
   $('swap').textContent = WEAPONS[held].name; $('swap').hidden = owned().length < 2;
   if (s.match.mode === 'teams') { const [a, b] = teamScores(s.match); put($('scoreline'), `<span class="t1">Orange ${a}</span><br><span class="t2">Blue ${b}</span>`); }
   else put($('scoreline'), `Score ${p.score}<br>Tags ${p.tags}`);
@@ -328,6 +424,7 @@ function drawShop() {
   put($('shop'), `<header><b>${p.points} points</b><button data-act="shop">Back to the match</button></header>
     <h3>Ammo</h3><div class="goods">${owned().map((w) => item(`ammo:${w}`, `${WEAPONS[w].name} magazine`, `${WEAPONS[w].mag} rounds. You carry ${p.guns[w]!.reserve} of ${WEAPONS[w].maxReserve}.`)).join('')}</div>
     <h3>Armor and health</h3><div class="goods">${item('armor:light', ARMOR.light.name, `${ARMOR.light.amount} armor`)}${item('armor:heavy', ARMOR.heavy.name, `${ARMOR.heavy.amount} armor`)}${item('medkit', MEDKIT.name, `Restores ${MEDKIT.amount} health`)}</div>
+    <h3>Grenades</h3><div class="goods">${KINDS.map((k) => item(`throw:${k}`, THROWN[k].name, `${THROWN[k].blurb} Reaches ${THROWN[k].radius} m, you included. You carry ${p.throws[k]} of ${THROW.max}.`)).join('')}</div>
     <h3>Power-ups</h3><div class="goods">${POWER_ORDER.filter((id) => !(practice && id === 'radar')).map((id) => item(`power:${id}`, POWERS[id].name, `${POWERS[id].blurb} for ${POWERS[id].ms / 1000} seconds`)).join('')}</div>
     <h3>Weapons</h3><div class="goods">${WEAPON_ORDER.filter((w) => w !== 'pistol').map((w) => { const g = WEAPONS[w]; return item(`gun:${w}`, g.name, `${g.kind}. Damage ${g.damage}${g.pellets > 1 ? ` x ${g.pellets}` : ''}, ${g.rpm} a minute, ${g.mag} rounds, best within ${g.range} m.`); }).join('')}</div>
     <div class="actions"><button class="quiet" data-act="leave">Leave the match</button></div>`);
@@ -365,11 +462,13 @@ document.addEventListener('click', (e) => {
   const [a, ...rest] = b.dataset.act!.split(':'), arg = rest.join(':'), s = session;
   if (a === 'host') { practice = false; void enter(() => hostSession(playerName(), handlers, true), true); }
   if (a === 'practice') { practice = true; void enter(() => hostSession(playerName(), handlers, false), false); }
+  if (a === 'credits') { const c = $('credits'); if (!c.innerHTML) c.innerHTML = credits(); c.hidden = !c.hidden; }
   if (!s) return;
   if (a === 'leave') leaveMatch();
   if (a === 'mode') s.direct((m) => setMode(m, arg as 'solo' | 'teams'));
   if (a === 'mins') s.direct((m) => { m.minutes = Number(arg); });
   if (a === 'team') s.send({ t: 'team', team: me()?.team === 1 ? 2 : 1 });
+  if (a === 'gps') motion.locate((ok) => { toast(ok ? 'Location is on' : 'Location is blocked. Grenades will only work on players your camera can see.'); refresh(); });
   if (a === 'start') s.direct((m, now) => start(m, now));
   if (a === 'again') { if (practice) startPractice(); else s.direct((m) => { m.phase = 'lobby'; for (const p of Object.values(m.players)) if (!p.online) delete m.players[p.id]; }); }
   if (a === 'scan') { scan = { id: arg, samples: [], next: 0 }; document.body.classList.add('scanning'); $('scan').hidden = false; }
@@ -378,6 +477,7 @@ document.addEventListener('click', (e) => {
   if (a === 'buy') s.send({ t: 'buy', item: arg as BuyId });
   if (a === 'reload') reload();
   if (a === 'swap') swap();
+  if (a === 'nextkind') nextKind();
   if (a === 'aim') view.aiming = !view.aiming;
 });
 
@@ -388,6 +488,8 @@ function frame() {
   const now = performance.now(), s = session;
   motion.frame();
   if (s && practice && drones.size) runDrones();
+  if (s) { tellWhere(now); warn(view.runGrenades(motion.pos), now); }
+  if (cooking) view.showArc(launchNow(), motion.heading, kind);
   if (trigger) tryFire();
   view.frame();
   camera.video.style.transform = camera.zoom > 1.001 ? `scale(${camera.zoom})` : '';
@@ -440,5 +542,5 @@ function drawMarks(on: boolean) {
 
 show('home');
 frame();
-if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, THREE, get session() { return session; }, me, zoneAt } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');

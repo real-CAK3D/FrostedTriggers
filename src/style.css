@@ -94,3 +94,14 @@ body[data-screen=play] #hud { display: block; }
 #clock, #scoreline, #feed div, #powers:not(:empty) { padding: 4px 9px; border-radius: 3px; background: var(--plate); }
 #scoreline, #powers { justify-self: start; } #feed { display: grid; gap: 3px; justify-items: end; }
 .lead { padding-top: .35em; }
+#frag { touch-action: none; } #hud #frag.held { background: var(--blaze); color: var(--ink); } #frag:disabled { opacity: .45; }
+#danger { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+#danger i { position: absolute; width: 0; height: 0; margin: -13px -17px; border: 17px solid transparent; border-bottom: 26px solid var(--bad); border-top: 0; filter: drop-shadow(0 0 3px #000); }
+#danger span { position: absolute; top: 84px; left: -120px; width: 240px; text-align: center; font-size: 28px; line-height: 1.05; font-weight: 700; color: #fff; }
+#danger span::first-line { color: var(--bad); } #danger.safe i { opacity: .45; }
+#throwrow { display: flex; gap: 6px; } #frag { flex: 1; padding-inline: 8px; } #nextkind { min-width: 48px; padding: 0; font-size: 24px; }
+#white { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 2; }
+#danger span { background: rgb(21 22 15 / .82); padding: 6px 14px; border-radius: 4px; }
+.plain { background: none; border: 0; padding: 12px 0; color: inherit; text-decoration: underline; text-underline-offset: 3px; justify-self: start; }
+#credits { position: fixed; inset: 0; z-index: 5; overflow: auto; background: #15160f; padding: max(22px, env(safe-area-inset-top)) 22px 22px; }
+#credits > * { max-width: 560px; margin-inline: auto; } #credits a { color: #ff8a3c; }

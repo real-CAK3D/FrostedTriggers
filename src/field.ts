@@ -1,0 +1,120 @@
+// Where everybody is, and grenades in flight. Plain maths, no browser code.
+// Directions: x = metres east, y = metres north. Yaw is counter-clockwise from north, in radians.
+// The host runs this. Positions mix GPS, counted steps and what the cameras see.
+import type { GameEvent } from './rules';
+
+export type Vec = [number, number];
+export interface Where {
+  t: 'where';
+  home: Vec | null; // latitude and longitude of this phone's first GPS fix
+  pos: Vec; // metres moved since then (GPS and steps combined)
+  acc: number; // GPS accuracy in metres
+  sees: { id: string; yaw: number; metres: number }[]; // players on camera right now
+}
+export type Kind = 'frag' | 'flash' | 'fire';
+export const THROW = { speed: 14, height: 1.5, lift: 0.35, max: 4 };
+export const THROWN: Record<Kind, { name: string; short: string; blurb: string; price: number; start: number; fuseMs: number; radius: number; damage: number; burnMs: number }> = {
+  frag: { name: 'Frag grenade', short: 'Frag', blurb: 'Goes off about 2 seconds after it lands. Deadly up close.', price: 120, start: 1, fuseMs: 2200, radius: 6, damage: 115, burnMs: 0 },
+  flash: { name: 'Flashbang', short: 'Flash', blurb: 'Blinds and deafens. Looking away helps.', price: 90, start: 1, fuseMs: 900, radius: 9, damage: 0, burnMs: 0 },
+  fire: { name: 'Molotov', short: 'Molotov', blurb: 'Bursts where it lands and burns for 7 seconds.', price: 160, start: 0, fuseMs: 0, radius: 3.2, damage: 13, burnMs: 7000 },
+};
+export const KINDS = Object.keys(THROWN) as Kind[];
+const BURN_EVERY = 500; // fire does its damage this often
+const G = 9.8;
+
+export const along = (yaw: number, d: number): Vec => [-Math.sin(yaw) * d, Math.cos(yaw) * d];
+const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1]];
+const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1]];
+export const len = (a: Vec) => Math.hypot(a[0], a[1]);
+const num = (v: unknown, limit = 1e7) => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= limit ? v : 0);
+const vec = (v: unknown): Vec => (Array.isArray(v) ? [num(v[0]), num(v[1])] : [0, 0]);
+
+/** How a throw flies: seconds in the air and metres covered. */
+export function arc(launch: number) {
+  const a = Math.max(-1.2, Math.min(0.8, num(launch))), up = THROW.speed * Math.sin(a), out = THROW.speed * Math.cos(a);
+  const time = (up + Math.sqrt(up * up + 2 * G * THROW.height)) / G;
+  return { up, out, time, metres: out * time };
+}
+export const heightAt = (launch: number, t: number) => { const a = arc(launch); return THROW.height + a.up * t - (G / 2) * t * t; };
+/** The flattest throw that lands about this far away. */
+export function launchFor(metres: number) {
+  let best = -1.2;
+  for (let a = -1.2; a <= 0.75; a += 0.02) { best = a; if (arc(a).metres >= metres) break; }
+  return best;
+}
+
+interface Sight { v: Vec; at: number; a: Vec; b: Vec }
+interface Live { id: number; kind: Kind; from: string; boomAt: number; endAt: number; burst: boolean; land: Vec; start: Record<string, { rel: Vec; pos: Vec }> }
+
+export class Field {
+  private people = new Map<string, { home: Vec | null; pos: Vec; acc: number }>();
+  private sights = new Map<string, Sight>();
+  private live: Live[] = [];
+  private count = 0;
+
+  private who(id: string) {
+    let p = this.people.get(id);
+    if (!p) this.people.set(id, (p = { home: null, pos: [0, 0], acc: 999 }));
+    return p;
+  }
+  report(id: string, w: Where, now: number) {
+    const p = this.who(id);
+    p.home = Array.isArray(w.home) ? vec(w.home) : null;
+    p.pos = vec(w.pos);
+    p.acc = num(w.acc) || 999;
+    if (Array.isArray(w.sees)) for (const s of w.sees.slice(0, 8)) this.sight(id, s.id, num(s.yaw), num(s.metres, 200), now);
+  }
+  /** `a` sees `b` this far away in this direction. Beats GPS. */
+  sight(a: string, b: string, yaw: number, metres: number, now: number) {
+    if (metres <= 0 || a === b || typeof b !== 'string') return;
+    const [x, y, v]: [string, string, Vec] = a < b ? [a, b, along(yaw, metres)] : [b, a, along(yaw + Math.PI, metres)];
+    this.sights.set(`${x}|${y}`, { v, at: now, a: this.who(x).pos, b: this.who(y).pos });
+  }
+  /** Where `b` is, seen from `a`. Null when there is no way to tell. */
+  between(a: string, b: string, now: number): Vec | null {
+    if (a === b) return [0, 0];
+    const [x, y] = a < b ? [a, b] : [b, a], p = this.who(x), q = this.who(y), s = this.sights.get(`${x}|${y}`);
+    let gps: Vec | null = null;
+    if (p.home && q.home && p.acc <= 30 && q.acc <= 30) {
+      const north = (q.home[0] - p.home[0]) * 111320, east = (q.home[1] - p.home[1]) * 111320 * Math.cos((p.home[0] * Math.PI) / 180);
+      gps = add([east, north], sub(q.pos, p.pos));
+      if (len(gps) > 500) return null;
+    }
+    let v = gps;
+    if (s && now - s.at < 20000) {
+      const seen = add(s.v, sub(sub(q.pos, s.b), sub(p.pos, s.a)));
+      // The camera is more exact, unless it is so far from the GPS that it probably mistook somebody.
+      if (!gps || len(sub(seen, gps)) < p.acc + q.acc + 12) v = seen;
+    }
+    return v && (a < b ? v : [-v[0], -v[1]]);
+  }
+  /** For each player: where `from` is, seen from them. */
+  seenBy(from: string, ids: string[], now: number): Record<string, Vec> {
+    const out: Record<string, Vec> = {};
+    for (const id of ids) { const v = this.between(id, from, now); if (v) out[id] = v; }
+    return out;
+  }
+  toss(kind: Kind, from: string, yaw: number, launch: number, ids: string[], now: number): GameEvent {
+    const a = arc(launch), start: Live['start'] = {};
+    for (const id of ids) { const rel = this.between(from, id, now); if (rel) start[id] = { rel, pos: this.who(id).pos }; }
+    const boomAt = now + a.time * 1000 + THROWN[kind].fuseMs;
+    const g: Live = { id: ++this.count, kind, from, land: along(num(yaw), a.metres), boomAt, endAt: boomAt + THROWN[kind].burnMs, burst: false, start };
+    this.live.push(g);
+    return { t: 'grenade', n: g.id, kind, from, yaw: num(yaw), launch: num(launch), rel: this.seenBy(from, ids, now) };
+  }
+  /** Grenades going off now, and fires doing damage, with how far each player is from the middle. */
+  due(now: number): { n: number; kind: Kind; from: string; first: boolean; near: { id: string; metres: number }[] }[] {
+    const ready = this.live.filter((g) => now >= g.boomAt), out = ready.map((g) => {
+      const first = !g.burst;
+      g.burst = true;
+      g.boomAt += BURN_EVERY;
+      return {
+        n: g.id, kind: g.kind, from: g.from, first,
+        near: Object.entries(g.start).map(([id, s]) => ({ id, metres: len(sub(add(s.rel, sub(this.who(id).pos, s.pos)), g.land)) })),
+      };
+    });
+    this.live = this.live.filter((g) => !g.burst || g.boomAt <= g.endAt);
+    return out;
+  }
+  clear() { this.live = []; }
+}

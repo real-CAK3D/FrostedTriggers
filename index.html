@@ -19,6 +19,7 @@
 <div id="scope" hidden><i></i></div>
 <div id="hurt"></div>
 <div id="field"></div>
+<div id="white"></div>
 
 <main id="home" class="screen">
   <h1>CAK3D<br>Tag</h1>
@@ -30,6 +31,7 @@
     <button type="button" class="quiet" data-act="practice">Practice against drones</button>
   </form>
   <p class="note">Play in a safe, open space away from roads, and tell people nearby what you are doing. Your camera picture stays on your phone.</p>
+  <button type="button" class="plain" data-act="credits">Credits</button>
 </main>
 
 <section id="lobby" class="screen"></section>
@@ -41,12 +43,14 @@
   <div id="marker"><i></i><i></i><i></i><i></i></div>
   <div id="numbers"></div>
   <div id="arrow" hidden></div>
+  <div id="danger" hidden><i></i><span></span></div>
   <div id="notice"></div>
   <div id="out" hidden></div>
   <div id="left">
     <div id="powers"></div>
     <div class="bar armor"><i></i><span></span></div>
     <div class="bar health"><i></i><span></span></div>
+    <div id="throwrow"><button id="frag"><b id="frags"></b></button><button id="nextkind" data-act="nextkind" aria-label="Next grenade type">&#8635;</button></div>
     <button data-act="shop"><b id="points">0</b> Shop</button>
   </div>
   <div id="right">
@@ -56,6 +60,7 @@
   </div>
 </div>
 
+<section id="credits" hidden></section>
 <section id="shop" hidden></section>
 <div id="scan" hidden><p></p><div class="meter"><i></i></div><button data-act="scanstop">Cancel</button></div>
 <div id="busy" hidden></div>

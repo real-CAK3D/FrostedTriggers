@@ -1,20 +1,65 @@
-// The weapon models. Drawn from the side in centimetres: x = forward, y = up, z = right.
-// The origin sits just above the trigger.
+// The weapons are real modelled files, prepared by tools/prepare-guns.py: metres, pointing along -Z, origin at
+// the trigger, with moving parts named slide, mag, handle and cover. Artists are credited in credits.ts.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { WeaponId } from './catalog';
+import type { Kind } from './field';
 
-export interface Gun {
-  root: THREE.Group;
-  mag: THREE.Object3D;
-  slide: THREE.Object3D; // the part that jumps back with each shot
-  slideTravel: number;
-  slideDelay: number; // seconds; pump and bolt guns cycle after the shot
-  muzzle: THREE.Vector3;
-  port: THREE.Vector3; // where the empty case comes out
+type V3 = [number, number, number];
+interface Fit {
+  muzzle: V3;
+  port: V3; // where the empty case comes out
+  travel: number; // how far the slide, bolt or pump moves back
+  delay: number; // seconds; pump and bolt guns cycle after the shot
   sight: number; // height of the line of sight
-  hip: THREE.Vector3;
-  adsZ: number;
+  sightX?: number;
+  dot?: number; // red dot this far forward
+  hip: V3;
+  ads: number; // how far forward it is held when aiming
+  drop: V3; // which way the magazine leaves
+}
+const FIT: Record<WeaponId, Fit> = {
+  pistol: { muzzle: [0, 0.028, -0.095], port: [0.013, 0.038, -0.02], travel: 0.034, delay: 0, sight: 0.0445, hip: [0.07, -0.085, -0.27], ads: -0.34, drop: [0, -0.3, 0.09] },
+  smg: { muzzle: [0, 0.072, -0.335], port: [0.018, 0.078, -0.05], travel: 0.05, delay: 0, sight: 0.107, hip: [0.075, -0.15, -0.23], ads: -0.17, drop: [0, -0.34, -0.03] },
+  rifle: { muzzle: [0, 0.039, -0.365], port: [0.02, 0.04, -0.075], travel: 0.06, delay: 0, sight: 0.113, dot: -0.09, hip: [0.075, -0.145, -0.25], ads: -0.2, drop: [0, -0.34, -0.03] },
+  shotgun: { muzzle: [0, 0.038, -0.625], port: [0.02, 0.035, -0.12], travel: 0.09, delay: 0.26, sight: 0.0635, hip: [0.08, -0.115, -0.24], ads: -0.2, drop: [0, 0, 0] },
+  sniper: { muzzle: [0, 0.045, -0.87], port: [0.02, 0.045, -0.1], travel: 0.075, delay: 0.45, sight: 0.105, hip: [0.085, -0.155, -0.26], ads: -0.2, drop: [0, -0.3, 0] },
+  lmg: { muzzle: [0, 0.055, -0.63], port: [0.035, 0.03, -0.08], travel: 0.05, delay: 0, sight: 0.105, hip: [0.085, -0.155, -0.25], ads: -0.2, drop: [-0.1, -0.34, 0] },
+};
+export interface Gun {
+  id: WeaponId;
+  root: THREE.Group;
+  slide: THREE.Object3D | null; mag: THREE.Object3D | null; handle: THREE.Object3D | null; cover: THREE.Object3D | null;
+  fit: Fit;
+  muzzle: THREE.Vector3;
+  port: THREE.Vector3;
   scope: boolean;
+}
+
+const loader = new GLTFLoader();
+const COVER_HINGE = new THREE.Vector3(0, 0.07, 0.12);
+export async function loadGun(id: WeaponId, sharp: number): Promise<Gun> {
+  const { scene } = await loader.loadAsync(`./guns/${id}.glb?v=2`);
+  scene.traverse((o) => {
+    const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+    if (!m) return;
+    for (const t of [m.map, m.normalMap, m.roughnessMap]) if (t) t.anisotropy = sharp;
+    m.envMapIntensity = 1.25;
+    m.side = THREE.FrontSide;
+  });
+  const fit = FIT[id], root = new THREE.Group(), part = (n: string) => scene.getObjectByName(n) ?? null;
+  root.add(scene);
+  let cover = part('cover');
+  if (cover) { // swing it from its hinge
+    const hinge = new THREE.Group();
+    hinge.position.copy(COVER_HINGE); cover.position.sub(COVER_HINGE);
+    scene.add(hinge); hinge.add(cover); cover = hinge;
+  }
+  if (fit.dot !== undefined) {
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.00045, 10, 10), new THREE.MeshBasicMaterial({ color: 0xff2414, toneMapped: false })), ring = new THREE.Mesh(new THREE.RingGeometry(0.0062, 0.0067, 48), new THREE.MeshBasicMaterial({ color: 0xff2414, transparent: true, opacity: 0.75, toneMapped: false }));
+    for (const m of [dot, ring]) { m.position.set(fit.sightX ?? 0, fit.sight, fit.dot); m.name = 'reticle'; m.visible = false; m.renderOrder = 5; root.add(m); }
+  }
+  return { id, root, slide: part('slide'), mag: part('mag'), handle: part('handle'), cover, fit, muzzle: new THREE.Vector3(...fit.muzzle), port: new THREE.Vector3(...fit.port), scope: id === 'sniper' };
 }
 
 function grain(): THREE.CanvasTexture {
@@ -37,211 +82,9 @@ const M = {
   steel: mat(0x3b3e43, 0.95, 0.42, 0.15),
   black: mat(0x1d1f22, 0.8, 0.55, 0.2),
   bright: mat(0xaeb2b6, 1, 0.28, 0.1),
-  poly: mat(0x191a1c, 0.05, 0.85, 1.2),
-  tan: mat(0x8c7657, 0.05, 0.85, 1),
   olive: mat(0x4a5140, 0.05, 0.85, 1),
-  wood: mat(0x5b3520, 0.02, 0.6, 0.8),
   brass: mat(0xc8963c, 1, 0.3, 0.1),
-  rubber: mat(0x0e0e0f, 0, 1, 1.5),
-  dark: new THREE.MeshBasicMaterial({ color: 0x020202 }),
-  glass: new THREE.MeshPhysicalMaterial({ color: 0x35506a, metalness: 0, roughness: 0.05, transparent: true, opacity: 0.22 }),
-  dot: new THREE.MeshBasicMaterial({ color: 0xff2a1a }),
-  glow: new THREE.MeshBasicMaterial({ color: 0x9dff7a }),
 };
-
-type P = [number, number];
-/** A flat side outline given thickness, with softened edges. */
-function plate(pts: P[], thick: number, m: THREE.Material, bevel = 0.18, holes: P[][] = []): THREE.Mesh {
-  const s = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
-  for (const h of holes) s.holes.push(new THREE.Path(h.map(([x, y]) => new THREE.Vector2(x, y))));
-  const g = new THREE.ExtrudeGeometry(s, { depth: thick - bevel * 2, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelOffset: -bevel, bevelSegments: 3, curveSegments: 10 });
-  g.translate(0, 0, -(thick - bevel * 2) / 2);
-  return new THREE.Mesh(g, m);
-}
-const block = (x0: number, x1: number, y0: number, y1: number, thick: number, m: THREE.Material, bevel = 0.1) =>
-  plate([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], thick, m, bevel);
-/** A round bar along the barrel direction. */
-function rod(x0: number, x1: number, y: number, r: number, m: THREE.Material, r2 = r, z = 0): THREE.Mesh {
-  const g = new THREE.CylinderGeometry(r2, r, x1 - x0, 28);
-  g.rotateZ(-Math.PI / 2);
-  g.translate((x0 + x1) / 2, y, z);
-  return new THREE.Mesh(g, m);
-}
-function pin(x: number, y: number, r: number, thick: number, m: THREE.Material) {
-  const g = new THREE.CylinderGeometry(r, r, thick, 14);
-  g.rotateX(Math.PI / 2);
-  g.translate(x, y, 0);
-  return new THREE.Mesh(g, m);
-}
-function tube(x0: number, x1: number, y: number, r: number, m: THREE.Material) {
-  const g = new THREE.CylinderGeometry(r, r, x1 - x0, 32, 1, true);
-  g.rotateZ(-Math.PI / 2);
-  g.translate((x0 + x1) / 2, y, 0);
-  const mm = m.clone();
-  mm.side = THREE.DoubleSide;
-  return new THREE.Mesh(g, mm);
-}
-const rail = (x0: number, x1: number, y: number, w = 2) => {
-  const g = new THREE.Group();
-  g.add(block(x0, x1, y, y + 0.35, w * 0.8, M.black, 0.05));
-  for (let x = x0; x < x1 - 0.4; x += 1) g.add(block(x, x + 0.55, y + 0.3, y + 0.75, w, M.black, 0.06));
-  return g;
-};
-const guard = (x0: number, x1: number, y: number, deep: number, thick: number, m: THREE.Material) =>
-  plate([[x0, y], [x1, y], [x1 + 0.2, y - deep * 0.6], [x1 - 0.8, y - deep], [x0 + 0.6, y - deep], [x0, y - deep * 0.7]], thick, m, 0.12,
-    [[[x0 + 0.45, y - 0.3], [x0 + 0.45, y - deep * 0.65], [x0 + 0.9, y - deep + 0.45], [x1 - 1, y - deep + 0.45], [x1 - 0.3, y - deep * 0.55], [x1 - 0.4, y - 0.3]]]);
-const trigger = (x: number, y: number) => plate([[x, y], [x + 0.6, y], [x + 0.35, y - 0.9], [x + 0.75, y - 2], [x + 0.35, y - 2.1], [x - 0.05, y - 1]], 0.7, M.black, 0.1);
-/** Pistol grip with finger grooves and side texture. */
-function grip(x: number, y: number, len: number, lean: number, m: THREE.Material, thick = 2.7) {
-  const g = new THREE.Group();
-  const at = (t: number): number => x - lean * t;
-  g.add(plate([[x, y], [at(0.25) + 0.25, y - len * 0.25], [at(0.35) - 0.05, y - len * 0.35], [at(0.6) + 0.2, y - len * 0.6], [at(1), y - len], [at(1) - 4.4, y - len + 0.4], [at(0.5) - 4.5, y - len * 0.5], [x - 4.6, y - 0.6], [x - 4.2, y]], thick, m, 0.5));
-  for (let i = 0; i < 7; i++) for (const z of [-1, 1]) {
-    const t = 0.22 + i * 0.1, b = block(at(t) - 3.7, at(t) - 0.9, y - len * t - 0.18, y - len * t + 0.18, 0.14, M.rubber, 0.03);
-    b.position.z = (z * thick) / 2;
-    g.add(b);
-  }
-  return g;
-}
-/** A curved box magazine; `bow` is how far the bottom swings forward. */
-function box(x0: number, x1: number, y: number, len: number, bow: number, thick: number, m: THREE.Material) {
-  const front: P[] = [], back: P[] = [];
-  for (let i = 0; i <= 8; i++) { const t = i / 8; front.push([x1 + bow * t * t, y - len * t]); back.unshift([x0 + bow * t * t, y - len * t]); }
-  const g = new THREE.Group();
-  g.add(plate([...front, ...back], thick, m, 0.18));
-  for (const f of [0.35, 0.65]) g.add(plate([...front.map(([px, py]): P => [px - (x1 - x0) * f + 0.15, py]), ...back.map(([px, py]): P => [px + (x1 - x0) * (1 - f) - 0.15, py])], thick + 0.2, m, 0.08));
-  g.add(block(x0 + bow - 0.3, x1 + bow + 0.3, y - len - 0.6, y - len + 0.1, thick + 0.3, M.poly));
-  g.add(rod(x0 + 0.4, x1 - 0.3, y + 0.25, 0.42, M.brass, 0.3));
-  return g;
-}
-const bore = (x: number, y: number, r: number) => rod(x, x + 0.06, y, r, M.dark);
-function redDot(x: number, y: number) {
-  const g = new THREE.Group();
-  g.add(block(x - 2, x + 2, y, y + 0.9, 2.4, M.black));
-  const r = 1.55, c = y + 0.8 + r;
-  g.add(tube(x - 2.2, x + 2.2, c, r, M.black));
-  for (const e of [x - 2.2, x + 2.2]) { const t = new THREE.Mesh(new THREE.TorusGeometry(r, 0.14, 10, 32), M.black); t.rotation.y = Math.PI / 2; t.position.set(e, c, 0); g.add(t); }
-  const lens = new THREE.Mesh(new THREE.CircleGeometry(r, 32), M.glass); lens.rotation.y = -Math.PI / 2; lens.position.set(x + 1.6, c, 0); g.add(lens);
-  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), M.dot); dot.position.set(x + 1.5, c, 0); g.add(dot);
-  const knob = pin(x, c, 0.6, 0.8, M.black); knob.position.z = r + 0.3; g.add(knob);
-  return { g, height: c };
-}
-
-type Extra = Partial<Pick<Gun, 'slideDelay' | 'scope' | 'adsZ'>> & { hip?: P; z?: number };
-function finish(parts: THREE.Object3D[], mag: THREE.Object3D, slide: THREE.Object3D, slideTravel: number, muzzle: P, port: P, sight: number, o: Extra = {}): Gun {
-  const model = new THREE.Group();
-  model.add(...parts, mag, slide);
-  model.rotation.y = Math.PI / 2; // forward becomes away from the player
-  model.scale.setScalar(0.01);
-  const root = new THREE.Group();
-  root.add(model);
-  const to = ([x, y]: P, z = 0) => new THREE.Vector3(z / 100, y / 100, -x / 100);
-  return {
-    root, mag, slide, slideTravel, slideDelay: o.slideDelay ?? 0, muzzle: to(muzzle), port: to(port, 1.4), sight: sight / 100,
-    hip: new THREE.Vector3(o.hip?.[0] ?? 0.085, o.hip?.[1] ?? -0.1, o.z ?? -0.26), adsZ: o.adsZ ?? -0.22, scope: o.scope ?? false,
-  };
-}
-const group = (...o: THREE.Object3D[]) => { const g = new THREE.Group(); g.add(...o); return g; };
-
-function pistol(): Gun {
-  const slide = group(plate([[-7, 0.2], [13, 0.2], [13, 2.2], [12.4, 2.9], [-6.6, 2.9], [-7, 2.5]], 2.6, M.steel, 0.28));
-  for (let i = 0; i < 7; i++) slide.add(block(-6.3 + i * 0.6, -6.05 + i * 0.6, 0.6, 2.6, 2.7, M.black, 0.04));
-  slide.add(block(2, 6.2, 1.5, 2.95, 1.7, M.black, 0.05).translateZ(0.5));
-  slide.add(block(-6.2, -5.2, 2.8, 3.6, 0.7, M.black, 0.06).translateZ(-0.7), block(-6.2, -5.2, 2.8, 3.6, 0.7, M.black, 0.06).translateZ(0.7), block(11.4, 12.2, 2.8, 3.6, 0.4, M.black, 0.06));
-  for (const z of [-0.7, 0.7]) { const d = pin(0, 0, 0.13, 0.1, M.glow); d.rotation.y = Math.PI / 2; d.position.set(-6.25, 3.3, z); slide.add(d); }
-  const frame = plate([[-6.8, 0.3], [12.2, 0.3], [12.2, -1.1], [6, -1.4], [-1, -1.2], [-6.4, -0.8]], 2.4, M.poly, 0.2);
-  const mag = group(block(-5.4, -1.9, -10.4, -1, 1.7, M.steel), block(-6, -1.3, -11, -10.2, 2.5, M.poly));
-  mag.children.forEach((c) => { c.rotation.z = -0.24; c.position.set(-0.1, -0.6, 0); });
-  const hammer = plate([[-7.4, 0.4], [-6.6, 0.4], [-6.7, 2], [-7.8, 2.2]], 0.7, M.black, 0.1);
-  return finish([frame, grip(-0.9, -0.8, 9.4, 2.3, M.poly, 2.8), guard(-1.2, 5.4, -0.9, 3.2, 1, M.poly), trigger(1.4, -1.2), rod(12.6, 13.3, 1.7, 0.75, M.bright), bore(13.3, 1.7, 0.45), hammer, pin(0.5, -0.4, 0.3, 2.6, M.steel), block(5, 11.5, -1.6, -1.2, 1.8, M.poly)],
-    mag, slide, 3.4, [13.6, 1.7], [4, 2.8], 3.6, { hip: [0.075, -0.085], z: -0.27, adsZ: -0.27 });
-}
-
-function smg(): Gun {
-  const dot = redDot(1, 4.2);
-  const slide = group(rod(9, 11, 3.6, 0.35, M.steel, 0.35, -1.7), pin(10.4, 3.6, 0.45, 1.6, M.black).translateZ(-2.3));
-  const parts = [
-    plate([[-9, 0], [9, 0], [9, 3.8], [8, 4.2], [-8.4, 4.2], [-9, 3.6]], 3.4, M.black, 0.5),
-    block(-7, 7, 0.9, 1.4, 3.55, M.steel), plate([[-5.8, -2], [5, -2], [6, 0.3], [-7.6, 0.3]], 2.9, M.poly, 0.3),
-    plate([[9, 0.2], [20, 0.6], [20, 3.4], [9, 4]], 3.8, M.poly, 0.8), rod(9, 21, 4, 0.8, M.steel), rod(20, 25, 2, 0.7, M.steel), rod(24.2, 26, 2, 1, M.black), bore(26, 2, 0.45),
-    grip(-1.4, -1.8, 8.6, 2.6, M.poly), guard(-1.2, 4.6, -1.9, 3, 1, M.poly), trigger(1.3, -2),
-    rod(-24, -9, 3, 0.45, M.steel, 0.45, 1.3), rod(-24, -9, 3, 0.45, M.steel, 0.45, -1.3), plate([[-25.5, -5], [-24, -5], [-23.6, 4], [-25.5, 4]], 3.4, M.rubber, 0.4),
-    rail(-6, 7, 4.1), dot.g, pin(-3.5, -0.8, 0.45, 3.2, M.steel),
-  ];
-  for (let i = 0; i < 6; i++) parts.push(block(10.5 + i * 1.5, 11.1 + i * 1.5, 0.9, 2.9, 4, M.rubber, 0.08));
-  const front = new THREE.Mesh(new THREE.TorusGeometry(1, 0.18, 10, 24), M.black); front.rotation.y = Math.PI / 2; front.position.set(19, 5.2, 0); parts.push(front);
-  return finish(parts, box(5.4, 8.4, -0.2, 17, 3.4, 2, M.steel), slide, 3, [26.4, 2], [3, 3], dot.height, { hip: [0.09, -0.125], z: -0.24, adsZ: -0.2 });
-}
-
-function rifle(): Gun {
-  const dot = redDot(1, 5.6);
-  const slide = group(block(0.5, 6.5, 2.3, 3.7, 0.5, M.bright).translateZ(1.45));
-  const parts: THREE.Object3D[] = [
-    plate([[-9, 1], [10, 1], [10.6, 4.8], [-9, 4.8]], 3, M.black, 0.35),
-    plate([[-9, 1.2], [9.8, 1.2], [9.8, -2.6], [4.6, -2.6], [3.6, -1.4], [-4, -1.4], [-9, 0]], 2.8, M.black, 0.25),
-    rail(-8.5, 10, 4.7), rail(11.2, 33, 4.7), tube(10.6, 33.6, 2.8, 2.15, M.poly), tube(10.6, 33.6, 2.8, 1.5, M.black),
-    rod(11, 43, 2.8, 0.72, M.steel), rod(42.5, 47, 2.8, 1, M.black), bore(47, 2.8, 0.45),
-    grip(-3, -1.2, 9.6, 3.2, M.poly), guard(-2.6, 4.4, -1.5, 3, 1, M.black), trigger(0, -1.6),
-    rod(-20, -9, 2.4, 1.4, M.black), plate([[-26, -6], [-24.4, -6.2], [-13.4, 0.4], [-13.4, 4.2], [-25.8, 4.4]], 3.2, M.poly, 0.5), block(-26.8, -25.6, -5.8, 4.2, 3.4, M.rubber, 0.3),
-    dot.g, pin(-7.6, 0.8, 0.45, 3.2, M.steel), pin(8.6, 0.6, 0.45, 3.2, M.steel), pin(-1.4, 0, 0.3, 3, M.steel),
-    block(5.5, 7, -0.6, 0.4, 3.2, M.steel), block(-9.6, -7.4, 4, 4.5, 4.6, M.steel), rod(6.8, 8.6, 2.1, 0.7, M.black, 0.6, 1.7),
-    block(18, 21.5, -5.6, 0.7, 2.4, M.poly, 0.5),
-  ];
-  for (let i = 0; i < 7; i++) for (const z of [-1, 1]) parts.push(block(12.5 + i * 3, 14.5 + i * 3, 2.3, 3.3, 0.2, M.dark, 0.04).translateZ(z * 2.12));
-  for (let i = 0; i < 4; i++) parts.push(block(43.4 + i * 0.8, 43.8 + i * 0.8, 3.4, 3.85, 1.2, M.dark, 0.03));
-  return finish(parts, box(5, 9.2, -2.2, 16, 3, 2.1, M.tan), slide, 4, [47.4, 2.8], [3.5, 3], dot.height, { hip: [0.095, -0.14], z: -0.24, adsZ: -0.2 });
-}
-
-function shotgun(): Gun {
-  const pump = group(rod(18, 33, 0.4, 2, M.wood));
-  for (let i = 0; i < 9; i++) pump.add(rod(19.2 + i * 1.5, 19.7 + i * 1.5, 0.4, 2.12, M.wood));
-  const parts = [
-    plate([[-8, -1.6], [10, -1.6], [10, 4], [-5, 4], [-8, 2]], 3.4, M.black, 0.5), rod(9, 53, 2.8, 1.15, M.steel), bore(53, 2.8, 0.92), rod(9, 47, 0.4, 1.15, M.steel), rod(46.5, 48, 0.4, 1.25, M.black),
-    block(45, 46.4, -0.6, 3.6, 1.4, M.black), plate([[-8, 2], [-8, -1.4], [-13, -3.6], [-34, -8.4], [-34, 1.2], [-14, 1.4]], 3.4, M.wood, 0.9), block(-35.4, -34, -8.4, 1.2, 3.5, M.rubber, 0.4),
-    guard(-3, 4.4, -1.4, 3, 1, M.black), trigger(0, -1.5), block(0, 6.6, 1.4, 3.2, 3.5, M.bright, 0.1), rail(-4, 9, 3.9, 1.6),
-    block(-3.4, -2.6, 4.4, 6, 1.8, M.black), block(51, 51.8, 3.8, 5.8, 0.3, M.black, 0.05), pin(51.2, 5.9, 0.22, 0.5, M.brass), pin(-5, -0.4, 0.4, 3.6, M.steel),
-  ];
-  const shell = group(rod(1.5, 6.5, -2.6, 1, mat(0x9b1c1c, 0, 0.6)), rod(0.3, 1.6, -2.6, 1.05, M.brass));
-  shell.visible = false; // shells only show while loading
-  return finish(parts, shell, pump, 8, [53.4, 2.8], [4, 2.6], 6.3, { hip: [0.095, -0.13], z: -0.26, adsZ: -0.24, slideDelay: 0.28 });
-}
-
-function sniper(): Gun {
-  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.95, 18, 14), M.black); knob.position.set(-6.6, 0, 4.2);
-  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 4.2, 12), M.bright); arm.rotation.x = Math.PI / 2 + 0.6; arm.position.set(-6.6, 1.3, 2.5);
-  const bolt = group(rod(-10, 3, 2.5, 0.85, M.bright), arm, knob);
-  const y = 7.4;
-  const parts: THREE.Object3D[] = [
-    rod(-7, 14, 2.5, 1.5, M.steel), rod(14, 62, 2.5, 1.15, M.steel, 0.85), rod(61.5, 67.5, 2.5, 1.35, M.black), bore(67.5, 2.5, 0.45),
-    plate([[-9, 2], [30, 2], [30, -0.2], [14, -1.8], [4, -2.2], [-3, -1.8], [-7, -2.6], [-9.6, -11], [-13.8, -10.6], [-13, -4], [-15, -2.6], [-34, -7.6], [-34, 2.4], [-14, 3], [-12, 1.4]], 4, M.olive, 0.8, [[[-16, -0.6], [-29, -3.6], [-29, -0.4]]]),
-    block(-35.4, -34, -7.6, 2.4, 3.8, M.rubber, 0.4), guard(-3.4, 3.4, -2, 3, 1, M.black), trigger(-1, -2),
-    rail(-6, 13, 3.8), rod(-9, 14, y, 1.35, M.black), rod(13.6, 17, y, 1.35, M.black, 2.4), rod(17, 24, y, 2.4, M.black), rod(-13, -8.6, y, 1.9, M.black), pin(2.4, y, 1, 4.4, M.black),
-    rod(-13.1, -13, y, 1.6, M.glass), block(1.4, 3.4, y + 1.1, y + 2.6, 2, M.black, 0.3), block(-5.4, -3.6, 4.4, y + 1.5, 3.2, M.black), block(9, 10.8, 4.4, y + 1.5, 3.2, M.black),
-  ];
-  for (const z of [-1, 1]) { const leg = rod(24, 44, -0.8, 0.5, M.black, 0.5, z * 1.3); parts.push(leg); }
-  for (let i = 0; i < 3; i++) parts.push(block(62.6 + i * 1.5, 63.3 + i * 1.5, 2, 3, 2.9, M.dark, 0.04));
-  return finish(parts, box(4.6, 10.6, -1.8, 6, 0.3, 2.4, M.black), bolt, 7, [67.8, 2.5], [2, 3], y, { hip: [0.1, -0.15], z: -0.27, adsZ: -0.2, scope: true, slideDelay: 0.45 });
-}
-
-function lmg(): Gun {
-  const slide = group(block(-2, 5, 1.6, 2.4, 0.8, M.steel).translateZ(2.4));
-  const parts: THREE.Object3D[] = [
-    plate([[-12, -1], [13, -1], [13, 3.6], [-12, 3.6]], 4.6, M.black, 0.4), plate([[-9, 3.4], [11, 3.4], [10, 5.4], [-6, 5.6], [-9, 4.6]], 4.2, M.steel, 0.4),
-    rod(13, 52, 2.6, 1.1, M.steel), rod(51, 57, 2.6, 1.5, M.black, 1.2), bore(57, 2.6, 0.5), rod(13, 40, -0.4, 0.95, M.black), tube(13, 34, 1.4, 2.7, M.poly),
-    grip(-4.4, -0.9, 9.4, 2.6, M.poly), guard(-4, 3, -1, 3, 1.1, M.black), trigger(-1.4, -1.1),
-    plate([[-12, 3], [-12, -1], [-20, -3], [-34, -6.4], [-34, 3.4]], 3.8, M.poly, 0.8), block(-35.4, -34, -6.4, 3.4, 3.9, M.rubber, 0.4),
-    block(-7.6, -6.4, 5.4, 8, 2.4, M.black), block(49, 50, 3.6, 8, 0.4, M.black, 0.06), block(17, 29, 4.6, 5.2, 1.4, M.black), rail(-4, 9, 5.4),
-  ];
-  parts.push(tube(17, 30, 7.4, 0.8, M.poly));
-  for (let i = 0; i < 6; i++) for (const z of [-1, 1]) parts.push(block(14.5 + i * 3.2, 16.6 + i * 3.2, 1, 2.2, 0.3, M.dark, 0.05).translateZ(z * 2.62));
-  for (const z of [-1, 1]) parts.push(rod(26, 46, -2.4, 0.5, M.steel, 0.5, z * 1.6));
-  const can = group(block(-1, 11, -13, -2.4, 7, M.olive, 0.4), block(0, 10, -12, -3.6, 7.3, M.olive, 0.2));
-  can.children.forEach((c) => (c.position.z = -1.6));
-  for (let i = 0; i < 8; i++) { const r = rod(1, 7.6, -1.6 + i * 0.75, 0.42, M.brass, 0.25, -4.2 + Math.max(0, i - 4) * 0.55); can.add(r); }
-  return finish(parts, can, slide, 4, [57.4, 2.6], [3, 2], 7.9, { hip: [0.11, -0.155], z: -0.26, adsZ: -0.22 });
-}
-
-export const buildGun: Record<WeaponId, () => Gun> = { pistol, smg, rifle, shotgun, sniper, lmg };
 
 /** The practice target: a small hovering drone. */
 export function buildDrone(): THREE.Group {
@@ -261,3 +104,33 @@ export function buildDrone(): THREE.Group {
   return g;
 }
 export const caseMaterial = M.brass;
+
+const glassy = new THREE.MeshPhysicalMaterial({ color: 0x2f5a2a, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.72, clearcoat: 1 }), rag = new THREE.MeshStandardMaterial({ color: 0xb9ab8c, roughness: 1 }), paint = new THREE.MeshStandardMaterial({ color: 0x74808a, roughness: 0.45, metalness: 0.6 });
+const turned = (pts: [number, number][], m: THREE.Material) => new THREE.Mesh(new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), 32), m);
+export function buildThrown(kind: Kind): THREE.Group {
+  if (kind === 'frag') return buildFrag();
+  const g = new THREE.Group();
+  if (kind === 'fire') {
+    g.add(turned([[0, -0.11], [0.034, -0.11], [0.037, -0.1], [0.037, 0.02], [0.03, 0.05], [0.015, 0.075], [0.0135, 0.125], [0.016, 0.128], [0.016, 0.136], [0.012, 0.136]], glassy));
+    const cloth = turned([[0, 0.12], [0.011, 0.12], [0.014, 0.145], [0.02, 0.165], [0.012, 0.19], [0, 0.185]], rag); g.add(cloth);
+    g.scale.setScalar(1.7);
+  } else {
+    g.add(turned([[0, -0.066], [0.022, -0.066], [0.024, -0.062], [0.024, -0.052], [0.02, -0.049], [0.02, 0.049], [0.024, 0.052], [0.024, 0.062], [0.022, 0.066], [0.011, 0.066], [0.011, 0.084], [0, 0.084]], paint));
+    for (let row = 0; row < 4; row++) for (let i = 0; i < 6; i++) { const h = new THREE.Mesh(new THREE.CylinderGeometry(0.0042, 0.0042, 0.002, 14), M.black); const a = ((i + (row % 2) / 2) / 6) * Math.PI * 2; h.position.set(Math.cos(a) * 0.0198, -0.034 + row * 0.022, Math.sin(a) * 0.0198); h.rotation.set(0, -a, Math.PI / 2, 'YXZ'); g.add(h); }
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.1, 0.003), M.steel); lever.position.set(0, 0.035, 0.027); lever.rotation.x = -0.05;
+    const pinRing = new THREE.Mesh(new THREE.TorusGeometry(0.012, 0.0017, 8, 26), M.bright); pinRing.position.set(-0.024, 0.077, 0); g.add(lever, pinRing);
+    g.scale.setScalar(2.1);
+  }
+  return g;
+}
+function buildFrag(): THREE.Group {
+  const g = new THREE.Group(), body = new THREE.Mesh(new THREE.SphereGeometry(0.034, 28, 20), M.olive);
+  body.scale.y = 1.15;
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.016, 0.022, 18), M.steel); top.position.y = 0.045;
+  const lever = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.062, 0.004), M.steel); lever.position.set(0, 0.028, 0.036); lever.rotation.x = -0.28;
+  const pinRing = new THREE.Mesh(new THREE.TorusGeometry(0.011, 0.0018, 8, 24), M.bright); pinRing.position.set(-0.024, 0.05, 0);
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.0335, 0.002, 8, 40), M.brass); band.rotation.x = Math.PI / 2; band.position.y = 0.014;
+  g.add(body, top, lever, pinRing, band);
+  g.scale.setScalar(2.4); // larger than life, so it can be seen in time
+  return g;
+}

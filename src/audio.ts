@@ -86,3 +86,34 @@ export function chime(good: boolean) {
   if (good) { tone(t, 0.09, 0.2, 660, 660, 'triangle'); tone(t + 0.08, 0.16, 0.2, 990, 990, 'triangle'); }
   else tone(t, 0.16, 0.18, 200, 150, 'square');
 }
+
+export function explosion(metres: number) {
+  if (!ctx) return;
+  const t = ctx.currentTime + Math.min(0.1, metres / 340), v = Math.min(1, 9 / (metres + 6));
+  hiss(t, 0.06, v, 'highpass', 1800); hiss(t, 0.7, v, 'lowpass', 2600, 90); hiss(t + 0.05, 2, v * 0.45, 'lowpass', 700, 60);
+  tone(t, 0.6, v, 95, 24); tone(t, 0.25, v * 0.6, 180, 40, 'triangle');
+}
+/** A round going past. `side` is -1 for left to 1 for right. */
+export function whizz(side: number) {
+  if (!ctx) return;
+  const keep = out, pan = ctx.createStereoPanner();
+  pan.pan.value = side; pan.connect(keep); out = pan;
+  hiss(ctx.currentTime, 0.02, 0.6, 'highpass', 5000); hiss(ctx.currentTime, 0.2, 0.45, 'bandpass', 3800, 900, 4);
+  out = keep;
+}
+export const pinSound = () => { if (ctx) { click(0, 2600, 0.3); click(0.12, 1700, 0.2); } };
+export const dangerBeep = () => { if (ctx) tone(ctx.currentTime, 0.07, 0.3, 1900, 1900, 'square'); };
+export function flashSound(metres: number, power: number) {
+  if (!ctx) return;
+  const t = ctx.currentTime, v = Math.min(1, 9 / (metres + 6));
+  hiss(t, 0.05, v, 'highpass', 2500); hiss(t, 0.4, v * 0.8, 'lowpass', 5000, 200); tone(t, 0.2, v, 160, 40);
+  if (power > 0.25) { tone(t + 0.05, 1.5 + power * 3, 0.16 * power, 3950, 3900); tone(t + 0.05, 1 + power * 2.4, 0.08 * power, 5870, 5850); }
+}
+export function fireSound(metres: number) {
+  if (!ctx) return;
+  const t = ctx.currentTime, v = Math.min(1, 6 / (metres + 4));
+  for (let i = 0; i < 6; i++) hiss(t + Math.random() * 0.12, 0.06, v * 0.4, 'bandpass', 4200 + Math.random() * 4000, 3000, 8); // glass
+  hiss(t + 0.05, 1.1, v * 0.9, 'lowpass', 300, 1400);
+  hiss(t + 0.6, 6.2, v * 0.3, 'lowpass', 900, 500);
+  for (let i = 0; i < 40; i++) hiss(t + 0.6 + Math.random() * 6, 0.02, v * 0.3 * Math.random(), 'bandpass', 1800 + Math.random() * 2500, 1500, 3);
+}

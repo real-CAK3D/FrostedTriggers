@@ -1,7 +1,8 @@
 // One phone hosts and is the referee. The others connect straight to it (WebRTC).
 // PeerJS's free public service only introduces the phones to each other.
 import Peer, { type DataConnection } from 'peerjs';
-import { act, join, leave, newMatch, tick, type Action, type GameEvent, type Match, type Player } from './rules';
+import { Field } from './field';
+import { act, blast, join, leave, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
 
 type ToHost = { t: 'hello'; key: string; name: string } | { t: 'act'; a: Action } | { t: 'ping' };
 type ToPlayer = { t: 'welcome'; id: string } | { t: 'full' } | { t: 'bye' } | { t: 'state'; m: Match; e: GameEvent[] };
@@ -25,6 +26,9 @@ export interface Session {
   send(a: Action): void;
   /** Host only: change the match directly, then tell everyone. */
   direct(change: (m: Match, now: number) => GameEvent[] | void): void;
+  /** Host only: act for a practice drone, and say where it is. */
+  as?(id: string, a: Action): void;
+  field?: Field;
   close(): void;
 }
 export interface Handlers { events(e: GameEvent[]): void; changed(): void; lost(why: string): void }
@@ -49,7 +53,27 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
   const apply = (e: GameEvent[]) => { queue.push(...e); if (e.length) h.events(e); share(); h.changed(); };
 
   const heard = new Map<string, number>(); // when each phone last spoke, so locked phones drop out
+  const field = new Field();
+  const handle = (id: string, a: Action) => {
+    if (a.t === 'where') { field.report(id, a, now()); return; } // frequent, so don't answer each one
+    const ids = Object.keys(m.players);
+    if (a.t === 'throw') { if (useThrow(m, id, a.kind, now())) apply([field.toss(a.kind, id, a.yaw, a.launch, ids, now())]); return; }
+    const e = act(m, id, a, now());
+    if (a.t === 'fire' && typeof a.yaw === 'number' && typeof a.pitch === 'number') {
+      const hit = e.flatMap((x) => (x.t === 'hit' ? [x.to] : []));
+      // A hit also tells us exactly where the target was.
+      for (const p of a.pellets) if (hit.includes(p.targetId)) field.sight(id, p.targetId, a.yaw, p.metres, now());
+      for (const x of e) if (x.t === 'shot') Object.assign(x, { yaw: a.yaw, pitch: a.pitch, hit, rel: field.seenBy(id, ids, now()) });
+    }
+    if (e.some((x) => x.t === 'start' || x.t === 'over')) field.clear();
+    apply(e);
+  };
   const timer = setInterval(() => {
+    for (const g of field.due(now())) {
+      const e = blast(m, g.from, g.kind, g.near, now());
+      if (g.first) e.unshift({ t: 'boom', n: g.n, kind: g.kind });
+      if (e.length) apply(e);
+    }
     for (const [id, at] of heard) if (now() - at > 8000) { heard.delete(id); leave(m, id); apply([]); }
     const e = tick(m, now());
     if (e.length) apply(e);
@@ -58,7 +82,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
 
   const session: Session = {
     me: 'p1', code: '', host: true, match: m, now,
-    send: (a) => apply(act(m, 'p1', a, now())),
+    send: (a) => handle('p1', a), as: handle, field,
     direct: (f) => apply(f(m, now()) ?? []),
     close() {
       clearInterval(timer);
@@ -89,7 +113,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
         const looks = { ...m, now: now() };
         c.send({ t: 'state', m: looks, e: [] } satisfies ToPlayer);
         apply([]);
-      } else if (msg?.t === 'act' && id && msg.a) apply(act(m, id, msg.a, now()));
+      } else if (msg?.t === 'act' && id && msg.a) handle(id, msg.a);
     });
     c.on('close', () => { if (id && links.get(id) === c) { links.delete(id); heard.delete(id); leave(m, id); apply([]); } });
   };
