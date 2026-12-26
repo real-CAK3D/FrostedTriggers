@@ -1,5 +1,5 @@
 // Pages come from the network first so updates arrive; big files that never change come from the phone.
-const CACHE = 'cak3d-tag-1';
+const CACHE = 'frosted-triggers-1';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(clients.claim()));
 self.addEventListener('fetch', (e) => {

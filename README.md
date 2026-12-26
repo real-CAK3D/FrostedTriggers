@@ -1,6 +1,8 @@
-# CAK3D Tag
+# Frosted Triggers
 
-Laser tag through your phone camera. Runs in the browser on Android phones, iPhones, foldables and tablets, and installs to the home screen.
+Laser tag through your phone camera. Play at https://frostedtriggers.vercel.app
+
+Runs in the browser on Android phones, iPhones, foldables and tablets, and installs to the home screen.
 
 - Aim with the phone and tap anywhere to shoot. Head, body and limb hits score differently.
 - Six weapons, limited ammo, reloads, recoil, armor, med kits and timed power-ups, all bought with the points you score.
@@ -29,4 +31,4 @@ On a computer: move the mouse to look, click to shoot, right-click to aim, R rel
 
 ## Weapon models
 
-The models are by NanouJune, Rotuma, AnDruXa-SnaJper, 8sianDude and DJMaesen on Sketchfab, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and were changed for this game. Titles and links are in `src/credits.ts` and on the Credits page. To rebuild `public/guns/`, put the originals in `models-original/`, run `tools/convert-pistol.py`, then `tools/prepare-guns.py` in Blender for each weapon.
+The repo's licence covers the game, not these models. The models are by NanouJune, Rotuma, AnDruXa-SnaJper, 8sianDude and DJMaesen on Sketchfab, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and were changed for this game. Titles and links are in `src/credits.ts` and on the Credits page. To rebuild `public/guns/`, put the originals in `models-original/`, run `tools/convert-pistol.py`, then `tools/prepare-guns.py` in Blender for each weapon.
