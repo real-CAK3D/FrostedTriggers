@@ -1,11 +1,13 @@
 // One phone hosts and is the referee. The others connect straight to it (WebRTC).
 // PeerJS's free public service only introduces the phones to each other.
 import Peer, { type DataConnection } from 'peerjs';
+import { ZONE } from './catalog';
+import { MAX_PIC, picture, type Pic } from './film';
 import { Field } from './field';
-import { act, blast, join, leave, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
+import { act, blast, footsteps, join, leave, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
 
-type ToHost = { t: 'hello'; key: string; name: string } | { t: 'act'; a: Action } | { t: 'ping' };
-type ToPlayer = { t: 'welcome'; id: string } | { t: 'full' } | { t: 'bye' } | { t: 'state'; m: Match; e: GameEvent[] };
+type ToHost = { t: 'hello'; key: string; name: string } | { t: 'act'; a: Action } | { t: 'ping' } | { t: 'pic'; to: string; kind: Pic['kind']; n: number; of: number; jpg: ArrayBuffer };
+type ToPlayer = { t: 'welcome'; id: string } | { t: 'full' } | { t: 'bye' } | ({ t: 'pic' } & Pic) | { t: 'state'; m: Match; e: GameEvent[] };
 
 const PREFIX = 'cak3dtag-v1-';
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ'; // no I, L or O: easy to misread
@@ -24,6 +26,8 @@ export interface Session {
   match: Match;
   now(): number;
   send(a: Action): void;
+  /** Sends a small camera picture. `to` is the player just knocked out, or empty for whoever is watching this one. */
+  show(to: string, kind: Pic['kind'], n: number, of: number, jpg: ArrayBuffer): void;
   /** Host only: change the match directly, then tell everyone. */
   direct(change: (m: Match, now: number) => GameEvent[] | void): void;
   /** Host only: act for a practice drone, and say where it is. */
@@ -31,7 +35,7 @@ export interface Session {
   field?: Field;
   close(): void;
 }
-export interface Handlers { events(e: GameEvent[]): void; changed(): void; lost(why: string): void }
+export interface Handlers { events(e: GameEvent[]): void; changed(): void; lost(why: string): void; pic(p: Pic): void }
 
 export function hostSession(name: string, h: Handlers, online: boolean): Promise<Session> {
   const m = newMatch();
@@ -50,7 +54,22 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     queue = [];
     for (const c of links.values()) if (c.open) c.send(msg);
   };
-  const apply = (e: GameEvent[]) => { queue.push(...e); if (e.length) h.events(e); share(); h.changed(); };
+  // Pictures only go to the player that phone just knocked out, or to someone out of lives who is watching it.
+  const owed = new Map<string, number>(); // "shooter|victim" -> until when
+  const passOn = (from: string, to: unknown, kind: unknown, n: unknown, of: unknown, raw: unknown) => {
+    const jpg = picture(raw);
+    if (!jpg || !m.film || m.phase !== 'live' || !Number.isInteger(n) || !Number.isInteger(of) || (n as number) < 0 || (n as number) >= (of as number) || (of as number) > 40) return;
+    const pic: Pic = { from, kind: kind === 'live' ? 'live' : 'replay', n: n as number, of: of as number, jpg };
+    const targets = pic.kind === 'live' ? Object.values(m.players).filter((p) => p.watching === from).map((p) => p.id) : typeof to === 'string' && (owed.get(`${from}|${to}`) ?? 0) > now() ? [to] : [];
+    for (const id of targets) {
+      if (id === 'p1') { h.pic(pic); continue; }
+      const c = links.get(id);
+      if (!c?.open || (pic.kind === 'live' && (c.dataChannel?.bufferedAmount ?? 0) > MAX_PIC)) continue; // a slow connection skips pictures rather than falling behind
+      c.send({ t: 'pic', ...pic } satisfies ToPlayer);
+    }
+  };
+  const apply = (e: GameEvent[]) => { for (const x of e) if (x.t === 'hit' && x.out && x.from !== x.to) owed.set(`${x.from}|${x.to}`, now() + 6000);
+    for (const x of e) if (x.t === 'down') x.rel = field.seenBy(x.id, Object.keys(m.players), now()); queue.push(...e); if (e.length) h.events(e); share(); h.changed(); };
 
   const heard = new Map<string, number>(); // when each phone last spoke, so locked phones drop out
   const field = new Field();
@@ -58,6 +77,15 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     if (a.t === 'where') { field.report(id, a, now()); return; } // frequent, so don't answer each one
     const ids = Object.keys(m.players);
     if (a.t === 'throw') { if (useThrow(m, id, a.kind, now())) apply([field.toss(a.kind, id, a.yaw, a.launch, ids, now())]); return; }
+    if (a.t === 'place') {
+      // Before the match the host can move the zone, and then everyone marks it again. During it, only a phone that lost its place may.
+      if (m.phase === 'lobby') { if (id === 'p1') { field.unmark(); for (const p of Object.values(m.players)) p.placed = false; } } else if (m.phase !== 'live' || field.marked(id)) return;
+      field.mark(id); m.players[id].placed = true; apply([]); return;
+    }
+    if (a.t === 'revive' && a.on) {
+      const seen = Array.isArray(a.near) ? a.near.filter((n) => typeof n?.id === 'string' && Number.isFinite(n.metres) && n.metres > 0) : [];
+      a = { ...a, near: [...seen, ...ids.flatMap((q) => { const v = q !== id && field.between(id, q, now()); return v ? [{ id: q, metres: Math.hypot(...v) }] : []; })] };
+    }
     const e = act(m, id, a, now());
     if (a.t === 'fire' && typeof a.yaw === 'number' && typeof a.pitch === 'number') {
       const hit = e.flatMap((x) => (x.t === 'hit' ? [x.to] : []));
@@ -75,7 +103,13 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
       if (e.length) apply(e);
     }
     for (const [id, at] of heard) if (now() - at > 8000) { heard.delete(id); leave(m, id); apply([]); }
+    if (m.goal === 'zone') for (const p of Object.values(m.players)) {
+      const metres = field.fromZone(p.id);
+      p.placed = metres !== null;
+      p.inZone = metres !== null && metres <= m.radius + (p.inZone ? ZONE.slack : 0); // a little slack, so the edge doesn't flicker
+    }
     const e = tick(m, now());
+    for (const p of Object.values(m.players)) if (p.helpUntil) e.push(...footsteps(m, p.id, field.walked(p.id), now()));
     if (e.length) apply(e);
     else if (links.size && now() - lastSent > (m.phase === 'live' ? 200 : 1000)) share();
   }, 50);
@@ -83,6 +117,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
   const session: Session = {
     me: 'p1', code: '', host: true, match: m, now,
     send: (a) => handle('p1', a), as: handle, field,
+    show: (to, kind, n, of, jpg) => passOn('p1', to, kind, n, of, jpg),
     direct: (f) => apply(f(m, now()) ?? []),
     close() {
       clearInterval(timer);
@@ -114,6 +149,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
         c.send({ t: 'state', m: looks, e: [] } satisfies ToPlayer);
         apply([]);
       } else if (msg?.t === 'act' && id && msg.a) handle(id, msg.a);
+      else if (msg?.t === 'pic' && id) passOn(id, msg.to, msg.kind, msg.n, msg.of, msg.jpg);
     });
     c.on('close', () => { if (id && links.get(id) === c) { links.delete(id); heard.delete(id); leave(m, id); apply([]); } });
   };
@@ -144,6 +180,10 @@ export function joinSession(code: string, name: string, h: Handlers): Promise<Se
       me: '', code, host: false, match: newMatch(),
       now: () => performance.now() + offset,
       send: (a) => { if (link?.open) link.send({ t: 'act', a } satisfies ToHost); },
+      show(to, kind, n, of, jpg) {
+        if (!link?.open || (kind === 'live' && (link.dataChannel?.bufferedAmount ?? 0) > MAX_PIC)) return;
+        link.send({ t: 'pic', to, kind, n, of, jpg } satisfies ToHost);
+      },
       direct: () => {},
       close() { closed = true; clearTimeout(limit); clearInterval(pulse); peer.destroy(); },
     };
@@ -177,6 +217,7 @@ export function joinSession(code: string, name: string, h: Handlers): Promise<Se
         if (msg.t === 'bye') giveUp('The host ended the match.');
         if (msg.t === 'full') giveUp('That match is full.');
         if (msg.t === 'welcome') session.me = msg.id;
+        if (msg.t === 'pic') { const jpg = picture(msg.jpg); if (jpg) h.pic({ from: String(msg.from), kind: msg.kind, n: Number(msg.n), of: Math.min(40, Number(msg.of)), jpg }); }
         if (msg.t === 'state' && session.me) {
           tries = 0;
           const old = session.match.players;

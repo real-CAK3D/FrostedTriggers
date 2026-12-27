@@ -10,6 +10,8 @@ const MODELS: [name: string, title: string, artist: string, page: string][] = [
   ['Frag grenade', 'M67', 'Firewarden', 'https://sketchfab.com/3d-models/m67-52dc34ff97984927b0322326e3171467'],
   ['Flashbang', 'Flashbang grenade', 'Nikolay Kudrin', 'https://sketchfab.com/3d-models/flashbang-grenade-2799b0b859c74db6ae8752fdc6bb4c04'],
   ['Molotov', 'Molotov Cocktail', 'LiliumLetifer', 'https://sketchfab.com/3d-models/molotov-cocktail-e57a0fd669974a3dab7d3919bda9032c'],
+  ['Walker drone', 'Buster Drone', 'LaVADraGoN', 'https://sketchfab.com/3d-models/buster-drone-294e79652f494130ad2ab00a13fdbafd'],
+  ['Fighter drone', 'Sci Fi fighter Drone 3D model', 'keshavV20', 'https://sketchfab.com/3d-models/sci-fi-fighter-drone-3d-model-1819a6fda4044d7f986c2afe48abf061'],
 ];
 // The recordings are public domain (CC0). Nobody has to be named, but they earned it.
 const fs = 'https://freesound.org/s/';
@@ -22,7 +24,7 @@ const SOUNDS: [what: string, who: string, page: string][] = [
 ];
 const link = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
 export const credits = () => `<h2>Credits</h2>
-  <p>The weapons and grenades were modelled by these artists and shared under ${link(BY, 'CC BY 4.0')}. For this game they were made smaller, split into moving parts, and had brand names removed.</p>
+  <p>The weapons, grenades and drones were modelled by these artists and shared under ${link(BY, 'CC BY 4.0')}. For this game they were made smaller, split into moving parts, and had brand names removed.</p>
   <ul class="list">${MODELS.map(([name, title, artist, page]) => `<li><span>${name}<small>${link(page, title)} by ${artist}</small></span></li>`).join('')}</ul>
   <p>The sounds are real recordings, shared under ${link('https://creativecommons.org/publicdomain/zero/1.0/', 'CC0')}.</p>
   <ul class="list">${SOUNDS.map(([what, who, page]) => `<li><span>${what}<small>${link(page, who)}</small></span></li>`).join('')}</ul>

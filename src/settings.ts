@@ -4,13 +4,13 @@ const START = {
   volume: 80, buzz: true,
   sight: 'white' as 'white' | 'green' | 'cyan' | 'orange', sightSize: 'normal' as 'small' | 'normal' | 'large',
   hand: 'right' as 'right' | 'left', buttons: 'normal' as 'normal' | 'large', duck: 'hold' as 'hold' | 'tap',
-  soft: false, battery: false,
-  drones: 'normal' as keyof typeof DRONES, rules: 'standard' as 'standard' | 'realistic',
+  soft: false, battery: false, film: true,
+  drones: 'normal' as keyof typeof DRONES, rules: 'standard' as 'standard' | 'realistic', game: 'tags' as 'tags' | 'zone',
 };
 export type Settings = typeof START;
 const CHOICES: { [K in keyof Settings]?: readonly string[] } = {
   sight: ['white', 'green', 'cyan', 'orange'], sightSize: ['small', 'normal', 'large'], hand: ['right', 'left'], buttons: ['normal', 'large'],
-  duck: ['hold', 'tap'], drones: ['easy', 'normal', 'hard'], rules: ['standard', 'realistic'],
+  duck: ['hold', 'tap'], drones: ['easy', 'normal', 'hard'], rules: ['standard', 'realistic'], game: ['tags', 'zone'],
 };
 export function read<T>(key: string): Partial<T> { try { return JSON.parse(localStorage.getItem(key) ?? '{}') ?? {}; } catch { return {}; } }
 export function write(key: string, v: unknown) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* private browsing: lasts until the page closes */ } }

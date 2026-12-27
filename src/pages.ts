@@ -1,5 +1,5 @@
 // The pages that slide over the game: settings, how to play and your record.
-import { LEVELS, RULES, ZONE_ORDER, ZONES } from './catalog';
+import { FAIR, LEVELS, REVIVE, RULES, ZONE, ZONE_ORDER, ZONES } from './catalog';
 import { DUCK } from './catalog';
 import { record, settings, type Settings } from './settings';
 
@@ -20,9 +20,11 @@ const settingsPage = () => `
   ${row('Size', '', pick('sightSize', [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']]))}
   <h3>Comfort</h3>
   ${row('Softer flashes', 'Flashbangs dim the screen instead of turning it white, and the picture shakes less', onOff('soft'))}
+  ${row('Share my camera in matches', 'For the kill cam and for eliminated players who are watching. Small pictures go only to players in your match and are never saved', onOff('film'))}
   ${row('Battery saver', 'Draws at a lower resolution. Helps if the phone gets hot or slow', onOff('battery'))}
   <h3>Practice</h3>
   ${row('Drones', 'How often they fire and hit', pick('drones', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']]))}
+  ${row('Game', 'Shoot all the drones, or hold a zone while they drift through it', pick('game', [['tags', 'Shoot drones'], ['zone', 'Hold the zone']]))}
   ${row('Rules', REAL, pick('rules', [['standard', 'Standard'], ['realistic', 'Realistic']]))}
   <p class="note">Changes save by themselves. For a match with other people, the host picks the rules in the lobby.</p>`;
 export const REAL = 'Realistic: no crosshair or hit markers, harder hits, you can hit your own team, and rounds left in a dropped magazine are lost';
@@ -37,6 +39,15 @@ const guide = () => `
   <h3>Stay in</h3>
   <p>A wound bleeds until you bandage it from your bag. Lost health stays lost. You can come back ${RULES.lives} times.</p>
   <p>If a grenade lands near you, run. If you can't, duck: it cuts blast damage by ${Math.round((1 - DUCK.blast) * 100)}% and softens a flashbang. You can stay down for ${DUCK.maxMs / 1000} seconds and can't shoot while you do. It does nothing against fire.</p>
+  <h3>Get a teammate up</h3>
+  <p>In a team match, zero health puts you down instead of out. Stay where you are. A teammate has ${REVIVE.waitMs / 1000} seconds to come within ${REVIVE.reach} m, point their camera at you and hold Revive for ${REVIVE.ms / 1000} seconds. You get up with ${REVIVE.health} health and keep the life. If nobody comes, it costs you one.</p>
+  <h3>Fair play</h3>
+  <p>Stay put while you are down. Walk off and you lose the life, and everyone is told. Keep pulling the trigger while you are out and you are called out and fined ${FAIR.fine} points.</p>
+  <h3>Kill cam and watching</h3>
+  <p>When somebody knocks you out, you see the last two seconds through their camera. Out of lives, you can watch whoever is still playing. In team matches you can only watch your own team.</p>
+  <h3>Hold the zone</h3>
+  <p>The host picks a real spot. Before the match everyone stands in the middle of it and taps the button, so each phone knows where it is. Leave a jacket or a cone there.</p>
+  <p>Stand in the zone with no enemies for ${ZONE.takeMs / 1000} seconds to take it, then stay to run up time. If both sides are inside, nobody scores. When you are out, walk out of the zone to come back.</p>
   <h3>Get better gear</h3>
   <p>Points buy ammo, armor, bandages and guns. Your score also raises your level, up to ${LEVELS.length}, which unlocks heavier weapons. Everything has a weight, so you can't carry it all.</p>
   <h3>Keep it on your phone</h3>

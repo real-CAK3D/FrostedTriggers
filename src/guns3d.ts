@@ -87,20 +87,26 @@ const M = {
 };
 
 /** The practice target: a small hovering drone. */
-export function buildDrone(): THREE.Group {
-  const g = new THREE.Group();
-  const hull = new THREE.Mesh(new THREE.SphereGeometry(0.26, 32, 20), M.black); hull.scale.set(1, 0.62, 1);
-  const eye = new THREE.Mesh(new THREE.SphereGeometry(0.1, 24, 16), new THREE.MeshStandardMaterial({ color: 0x200400, emissive: 0xff3b12, emissiveIntensity: 3 })); eye.position.z = 0.21; eye.name = 'eye';
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.025, 10, 48), M.steel); ring.rotation.x = Math.PI / 2;
-  g.add(hull, eye, ring);
-  for (const [x, z] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
-    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, 0.36, 10), M.steel); arm.rotation.set(0, Math.atan2(-z, x), Math.PI / 2, 'YXZ'); arm.position.set(x * 0.28, 0.04, z * 0.28);
-    const shroud = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.018, 8, 32), M.black); shroud.rotation.x = Math.PI / 2; shroud.position.set(x * 0.42, 0.08, z * 0.42);
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.006, 0.03), M.steel); blade.position.copy(shroud.position); blade.name = 'blade';
-    g.add(arm, shroud, blade);
+export type DroneKind = 'walker' | 'fighter';
+// Real modelled files, prepared by tools/prepare-drones.py. Where the eye is, for headshots.
+const EYES: Record<DroneKind, V3> = { walker: [0.013, -0.07, 0.24], fighter: [0.01, 0, 0.16] };
+const hulls = new Map<DroneKind, Promise<THREE.Object3D>>();
+export function loadDrone(kind: DroneKind): Promise<THREE.Object3D> {
+  let p = hulls.get(kind);
+  if (!p) {
+    p = loader.loadAsync(`./guns/${kind}.glb?v=2`).then(({ scene }) => { scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (m) m.envMapIntensity = 1.3; }); return scene; });
+    p.catch(() => hulls.delete(kind));
+    hulls.set(kind, p);
   }
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.24, 12), M.steel); barrel.rotation.x = Math.PI / 2; barrel.position.set(0, -0.15, 0.2);
-  g.add(barrel);
+  return p;
+}
+/** Starts as a plain ball with a glowing eye if the model is still on its way. */
+export function buildDrone(kind: DroneKind): THREE.Group {
+  const g = new THREE.Group(), eye = new THREE.Object3D(), plain = new THREE.Group();
+  eye.name = 'eye'; eye.position.set(...EYES[kind]); eye.userData.size = kind === 'walker' ? 0.1 : 0.08;
+  const hull = new THREE.Mesh(new THREE.SphereGeometry(0.22, 32, 20), M.black), lens = new THREE.Mesh(new THREE.SphereGeometry(0.08, 24, 16), new THREE.MeshStandardMaterial({ color: 0x200400, emissive: 0xff3b12, emissiveIntensity: 3 }));
+  lens.position.z = 0.18; plain.add(hull, lens); g.add(eye, plain);
+  loadDrone(kind).then((s) => { g.remove(plain); g.add(s.clone()); }, () => {});
   return g;
 }
 export const caseMaterial = M.brass;

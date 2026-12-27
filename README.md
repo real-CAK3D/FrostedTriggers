@@ -12,7 +12,7 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 
 ## How it works
 
-- **Finding players:** MediaPipe's body detector runs on the phone. Camera pictures are never sent anywhere.
+- **Finding players:** MediaPipe's body detector runs on the phone. Pictures used for this never leave the phone.
 - **Telling players apart:** before a match, one phone scans each player's outfit. Shots at anyone who doesn't match count as misses.
 - **Knowing where people are:** GPS, counted steps, the compass and camera sightings are combined (`src/field.ts`). Positions go only to phones in the match. GPS is good to a few metres outdoors and poor indoors.
 - **Multiplayer:** the host's phone is the referee (`src/rules.ts`). Phones connect directly over WebRTC; PeerJS's public service only introduces them. Some mobile networks block direct connections, so use the same Wi-Fi or a hotspot.
@@ -27,7 +27,7 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 
 Phones only allow the camera on `https://` addresses (or `localhost`), so put `dist/` on any HTTPS host to play.
 
-On a computer: move the mouse to look, click to shoot, right-click to aim, R reload, B shop, Q switch weapon, G throw, F grab the next grenade, WASD to walk, I bag, H bandage, C duck.
+On a computer: move the mouse to look, click to shoot, right-click to aim, R reload, B shop, Q switch weapon, G throw, F grab the next grenade, WASD to walk, I bag, H bandage, C duck, E revive.
 
 ## Rules
 
@@ -36,6 +36,10 @@ On a computer: move the mouse to look, click to shoot, right-click to aim, R rel
 - Duck cuts blast damage by 60% and halves a flashbang. You can stay down four seconds, can't shoot or throw while down, and it does nothing against fire.
 - A round left in the chamber makes a reload worth one extra, except for the shotgun and machine gun.
 - Realistic rules (the host picks them in the lobby, or Settings for practice): no crosshair or hit markers, 50% more damage, friendly fire, and rounds left in a dropped magazine are lost.
+- In team matches, zero health puts you down for 15 seconds. A teammate within 4 m can hold Revive for 4 seconds to get you up with 40 health and no life lost.
+- Hold the zone: everyone marks the same real spot before the match, and each phone measures from there. Stand in it alone for 4 seconds to take it, then stay to run up time.
+- Kill cam and watching (`src/film.ts`): each phone keeps the last 2.3 seconds of small pictures in memory. They go through the host only to the player just knocked out, or to someone out of lives who is watching. Teams can only watch their own side. The host can turn it off, and each player can stop sharing in Settings. Nothing is saved.
+- Fair play: walking 7 m (by footsteps) while down costs the life; three trigger pulls while out costs 30 points. Both are announced.
 - Molotovs are made, not bought: one bottle, one rag and one lighter fluid each.
 - Wounds bleed until bandaged. Lost health only comes back with a new life. Bleeding out counts as a tag for whoever caused it.
 - Three come-backs. The fourth time is final, and the last player or team standing gets a bonus.
@@ -49,9 +53,13 @@ The numbers are in `src/catalog.ts` and `src/field.ts`.
 
 The home page is a frosted window painted in `src/frost.ts`. Settings, how to play and the player's record are in `src/pages.ts`; choices and totals stay on the phone (`src/settings.ts`). `public/share.jpg` is the picture shown when somebody shares the link.
 
+## Drone models
+
+`tools/prepare-drones.py` shrinks the two practice drones, keeps the fans as moving parts and writes `public/guns/walker.glb` and `fighter.glb`.
+
 ## Weapon models
 
-The repo's licence covers the game, not these models. The models are by NanouJune, Rotuma, AnDruXa-SnaJper, 8sianDude, DJMaesen, Firewarden, Nikolay Kudrin and LiliumLetifer on Sketchfab, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and were changed for this game. Titles and links are in `src/credits.ts` and on the Credits page. To rebuild `public/guns/`, put the originals in `models-original/`, run `tools/convert-pistol.py`, then `tools/prepare-guns.py` in Blender for each weapon and `tools/prepare-grenades.py` for each grenade.
+The repo's licence covers the game, not these models. The models are by NanouJune, Rotuma, AnDruXa-SnaJper, 8sianDude, DJMaesen, Firewarden, Nikolay Kudrin, LiliumLetifer, LaVADraGoN and keshavV20 on Sketchfab, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and were changed for this game. Titles and links are in `src/credits.ts` and on the Credits page. To rebuild `public/guns/`, put the originals in `models-original/`, run `tools/convert-pistol.py`, then `tools/prepare-guns.py` in Blender for each weapon and `tools/prepare-grenades.py` for each grenade.
 
 ## Sounds
 

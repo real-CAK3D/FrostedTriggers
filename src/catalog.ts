@@ -108,6 +108,13 @@ export const RULES = {
 /** Getting low when something is about to go off. `blast` and `flash` are the share you still feel. */
 export const DUCK = { settleMs: 200, maxMs: 4000, restMs: 1200, blast: 0.4, flash: 0.5 };
 
+/** In team matches, zero health means going down first. A teammate this close can get you up without losing a life. */
+export const REVIVE = { waitMs: 15000, ms: 4000, reach: 4, health: 40, points: 75, staleMs: 1500 };
+/** Fair play while you are down. Metres are counted from footsteps, so GPS drifting can't get anyone in trouble. */
+export const FAIR = { warnAt: 3, metres: 7, graceMs: 1500, pulls: 3, fine: 30 };
+/** Hold the zone: stand in it alone to take it, then stay to run up time. */
+export const ZONE = { takeMs: 4000, sizes: [5, 8, 12], perSecond: 3, takePoints: 40, slack: 1, secondsPerMinute: 20 };
+
 /** Falls off past the weapon's range, never below 35%. */
 export function damageAt(w: Weapon, zone: Zone, metres: number): number {
   const over = Math.max(0, metres - w.range) / w.range;

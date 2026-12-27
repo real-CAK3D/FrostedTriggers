@@ -43,14 +43,14 @@
     <button type="button" class="quiet" data-act="practice">Practice against drones</button>
   </form>
   <nav><button type="button" data-act="page:guide">How to play</button><button type="button" data-act="page:record">Your record</button><button type="button" data-act="page:settings">Settings</button><button type="button" id="install" data-act="install" hidden>Install</button><button type="button" data-act="credits">Credits</button></nav>
-  <p class="note">Play in an open space away from roads. Your camera picture stays on your phone.</p>
+  <p class="note">Play in an open space away from roads. Camera pictures are never saved, and only go to players in your match.</p>
 </main>
 
 <section id="lobby" class="screen"></section>
 <section id="results" class="screen"></section>
 
 <div id="hud">
-  <div id="top"><div class="stack"><div id="scoreline"></div><div id="standing"></div></div><div id="clock"></div><div id="feed" aria-live="polite"></div></div>
+  <div id="top"><div class="stack"><div id="scoreline"></div><div id="standing"></div><div id="eyes" hidden></div></div><div class="mid"><div id="clock"></div><div id="goal" hidden><b></b><span></span><i></i></div></div><div id="feed" aria-live="polite"></div></div>
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="marker"><i></i><i></i><i></i><i></i></div>
   <div id="numbers"></div>
@@ -58,6 +58,10 @@
   <div id="danger" hidden><i></i><span></span></div>
   <div id="notice"></div>
   <div id="out" hidden></div>
+  <figure id="film" hidden><canvas></canvas><figcaption></figcaption></figure>
+  <div id="watch" hidden><button class="quiet" data-act="watch:-1" aria-label="Previous player"><svg viewBox="0 0 24 24"><path d="M15 4 7 12l8 8"/></svg></button><div></div><button class="quiet" data-act="watch:1" aria-label="Next player"><svg viewBox="0 0 24 24"><path d="m9 4 8 8-8 8"/></svg></button><button class="quiet" data-act="leave">Leave the match</button></div>
+  <button id="revive" hidden><span></span><i></i></button>
+  <button id="herezone" data-act="place" hidden>I am standing in the zone</button>
   <div id="left">
     <div id="powers"></div>
     <div class="bar armor"><i></i><span></span></div>

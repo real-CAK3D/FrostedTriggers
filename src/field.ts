@@ -6,8 +6,10 @@ import type { GameEvent } from './rules';
 export type Vec = [number, number];
 export interface Where {
   t: 'where';
+  run: number; // changes when the page is reloaded, because steps start again from nothing
   home: Vec | null; // latitude and longitude of this phone's first GPS fix
   pos: Vec; // metres moved since then (GPS and steps combined)
+  walked: number; // metres by footsteps alone since the page opened
   acc: number; // GPS accuracy in metres
   sees: { id: string; yaw: number; metres: number }[]; // players on camera right now
 }
@@ -50,6 +52,9 @@ export class Field {
   private people = new Map<string, { home: Vec | null; pos: Vec; acc: number }>();
   private sights = new Map<string, Sight>();
   private live: Live[] = [];
+  private runs = new Map<string, number>();
+  private walks = new Map<string, { last: number; total: number }>();
+  private marks = new Map<string, Vec>(); // where each phone was, by its own count, when it stood in the zone
   private count = 0;
 
   private who(id: string) {
@@ -58,7 +63,10 @@ export class Field {
     return p;
   }
   report(id: string, w: Where, now: number) {
-    const p = this.who(id);
+    const p = this.who(id), run = num(w.run);
+    const at = num(w.walked), k = this.walks.get(id), same = this.runs.get(id) === run;
+    this.walks.set(id, { last: at, total: (k?.total ?? 0) + (k && same ? Math.max(0, at - k.last) : 0) });
+    if (this.runs.get(id) !== run) { if (this.runs.has(id)) this.marks.delete(id); this.runs.set(id, run); }
     p.home = Array.isArray(w.home) ? vec(w.home) : null;
     p.pos = vec(w.pos);
     p.acc = num(w.acc) || 999;
@@ -116,5 +124,13 @@ export class Field {
     this.live = this.live.filter((g) => !g.burst || g.boomAt <= g.endAt);
     return out;
   }
+  /** Metres walked in the match so far, by footsteps. */
+  walked(id: string) { return this.walks.get(id)?.total ?? 0; }
+  /** This player says they are standing in the middle of the zone. Each phone measures from there, so GPS being off by the same amount everywhere stops mattering. */
+  mark(id: string, at?: Vec) { this.marks.set(id, at ?? this.who(id).pos); }
+  marked(id: string) { return this.marks.has(id); }
+  unmark() { this.marks.clear(); }
+  /** Metres from the middle of the zone, or null if this phone never marked it. */
+  fromZone(id: string): number | null { const at = this.marks.get(id); return at ? len(sub(this.who(id).pos, at)) : null; }
   clear() { this.live = []; }
 }

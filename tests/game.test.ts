@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { RULES, WEAPONS } from '../src/catalog';
-import { act, blast, burden, cantBuy, carryLimit, join, leave, levelOf, loadOf, newMatch, reloadTime, setMode, start, tick, useThrow, type Match, type Pellet } from '../src/rules';
+import { FAIR, REVIVE, RULES, WEAPONS, ZONE } from '../src/catalog';
+import { act, blast, burden, cantBuy, carryLimit, footsteps, helperOf, heldBy, join, leave, levelOf, mayWatch, loadOf, newMatch, reloadTime, ranking, setMode, start, teamScores, zoneTarget, tick, useThrow, type Match, type Pellet } from '../src/rules';
 import { colourBins, identify, metresAway, zoneAt, type Body } from '../src/aim';
 
 function game(mode: 'solo' | 'teams' = 'solo'): Match {
@@ -296,5 +296,79 @@ describe('realistic rules', () => {
     const m = game(); m.players.a.team = m.players.b.team = 1;
     shoot(m, 5000, at('b')); expect(m.players.b.health).toBe(100);
     m.real = true; const score = m.players.a.score; shoot(m, 6000, at('b')); expect(m.players.b.health).toBeLessThan(100); expect(m.players.a.score).toBe(score);
+  });
+});
+
+describe('reviving', () => {
+  // Ann and Cy against Bo.
+  const team = () => { const m = game('teams'); expect([m.players.a.team, m.players.b.team, m.players.c.team]).toEqual([1, 2, 1]); return m; };
+  const drop = (m: Match, id: string, now: number) => { m.players[id].health = 1; return act(m, 'b', { t: 'fire', weapon: 'pistol', pellets: [at(id)] }, now); };
+  const help = (m: Match, now: number, metres = 2) => act(m, 'a', { t: 'revive', on: true, near: [{ id: 'c', metres }] }, now);
+  it('gets a teammate up without costing a life', () => {
+    const m = team(), c = m.players.c;
+    expect(drop(m, 'c', 6000)).toContainEqual({ t: 'down', id: 'c' });
+    expect(c.outs).toBe(0); expect(m.players.b.tags).toBe(1);
+    for (let t = 7000; t < 11000; t += 500) { help(m, t); tick(m, t); expect(helperOf(m, c)?.id).toBe('a'); }
+    expect(tick(m, 11000)).toContainEqual({ t: 'revived', id: 'c', by: 'a' });
+    expect(c).toMatchObject({ health: REVIVE.health, outs: 0, outUntil: 0, helpUntil: 0 }); expect(m.players.a.score).toBe(REVIVE.points);
+  });
+  it('costs a life when nobody comes, or when they give up', () => {
+    const m = team(); drop(m, 'c', 6000); tick(m, 20900); expect(m.players.c.outs).toBe(0);
+    tick(m, 21100); expect(m.players.c.outs).toBe(1); tick(m, 27200); expect(m.players.c.health).toBe(100);
+    drop(m, 'c', 40000); act(m, 'c', { t: 'giveup' }, 41000); expect(m.players.c.outs).toBe(2);
+  });
+  it('needs you close, and stops if you walk off or shoot stops you', () => {
+    const m = team(); drop(m, 'c', 6000);
+    expect(help(m, 7000, 9)[0].t).toBe('refused');
+    help(m, 7000); expect(shoot(m, 7200, at('b'))).toEqual([]); tick(m, 8000); tick(m, 8600); expect(m.players.a.busyUntil).toBe(0);
+    help(m, 9000); drop(m, 'a', 9500); tick(m, 9600); // nobody left standing
+    expect([m.players.a.outs, m.players.c.outs]).toEqual([1, 1]);
+  });
+  it('is only for teams', () => { const m = game(); drop(m, 'c', 6000); expect(m.players.c).toMatchObject({ helpUntil: 0, outs: 1 }); });
+  it('does not pay for picking up someone you shot yourself', () => {
+    const m = team(); m.real = true; m.players.c.health = 1; shoot(m, 6000, at('c')); expect(m.players.c.helpUntil).toBeGreaterThan(0);
+    for (let t = 7000; t <= 11000; t += 500) { help(m, t); tick(m, t); } expect(m.players.c.outUntil).toBe(0); expect(m.players.a.score).toBe(0);
+  });
+});
+describe('hold the zone', () => {
+  const zoned = (mode: 'solo' | 'teams' = 'solo') => { const m = game(mode); m.goal = 'zone'; m.zone.at = 5000; return m; };
+  const run = (m: Match, from: number, to: number) => { const e = []; for (let t = from + 100; t <= to; t += 100) e.push(...tick(m, t)); return e; };
+  it('is taken by standing in it alone, then runs up time', () => {
+    const m = zoned(); m.players.a.inZone = true;
+    expect(run(m, 5000, 5000 + ZONE.takeMs + 200)).toContainEqual({ t: 'zone', side: 'a' });
+    const before = m.players.a.score; run(m, 9200, 14200); expect(heldBy(m, 'a')).toBeGreaterThanOrEqual(4); expect(m.players.a.score).toBeGreaterThan(before);
+    m.players.b.inZone = true; const was = m.zone.held.a; run(m, 14200, 17200); expect(m.zone.held.a).toBe(was); expect(m.zone.fought).toBe(true);
+    m.players.a.inZone = false; run(m, 17200, 21500); expect(m.zone.holder).toBe('b');
+  });
+  it('ends when a side has held it long enough, whatever the points say', () => {
+    const m = zoned('teams'); m.players.b.inZone = true; m.players.a.score = 9999;
+    const e = run(m, 5000, 5000 + ZONE.takeMs + zoneTarget(m) * 1000 + 500);
+    expect(e).toContainEqual({ t: 'over' }); expect(teamScores(m)).toEqual([0, zoneTarget(m)]);
+  });
+  it('ranks by time held, and nobody comes back inside it', () => {
+    const m = zoned(); m.zone.held = { b: 9000 }; m.players.a.score = 500; expect(ranking(m)[0].id).toBe('b');
+    m.players.b.health = 1; m.players.b.inZone = true; shoot(m, 5100, at('b')); run(m, 5100, 13000); expect(m.players.b.outUntil).toBeGreaterThan(0);
+    m.players.b.inZone = false; run(m, 13000, 13200); expect(m.players.b.outUntil).toBe(0);
+  });
+});
+
+describe('fair play and watching', () => {
+  const down = () => { const m = game('teams'); m.players.c.health = 1; act(m, 'b', { t: 'fire', weapon: 'pistol', pellets: [at('c')] }, 6000); return m; };
+  it('warns, then takes the life of someone who walks off while down', () => {
+    const m = down();
+    expect(footsteps(m, 'c', 100, 6500)).toEqual([]); expect(footsteps(m, 'c', 110, 8000)).toEqual([]); // stopping takes a moment
+    expect(footsteps(m, 'c', 110 + FAIR.warnAt, 9000)[0]).toMatchObject({ t: 'foul', warning: true }); expect(footsteps(m, 'c', 114, 9100)).toEqual([]);
+    expect(footsteps(m, 'c', 110 + FAIR.metres, 9500)[0]).toMatchObject({ t: 'foul', warning: false }); expect(m.players.c).toMatchObject({ outs: 1, helpUntil: 0 });
+  });
+  it('fines someone who keeps shooting while out, once', () => {
+    const m = down(), c = m.players.c, had = c.points, pull = (t: number) => act(m, 'c', { t: 'pull' }, t);
+    expect(pull(6500)).toEqual([]); expect(pull(8000)[0]).toMatchObject({ warning: true }); pull(8200); expect(pull(8400)[0]).toMatchObject({ warning: false }); expect(pull(8600)).toEqual([]);
+    expect(c.points).toBe(had - FAIR.fine); expect(m.players.b.health).toBe(100);
+  });
+  it('lets only eliminated players watch, and only their own team', () => {
+    const m = game('teams'), { a, b, c } = m.players; expect(mayWatch(m, c, a)).toBe(false);
+    c.dead = true; c.outUntil = 1e15; expect(mayWatch(m, c, a)).toBe(true); expect(mayWatch(m, c, b)).toBe(false);
+    act(m, 'c', { t: 'watch', id: 'b' }, 7000); expect(c.watching).toBe(''); act(m, 'c', { t: 'watch', id: 'a' }, 7000); expect(c.watching).toBe('a');
+    a.online = false; tick(m, 7100); expect(c.watching).toBe(''); m.film = false; a.online = true; expect(mayWatch(m, c, a)).toBe(false);
   });
 });

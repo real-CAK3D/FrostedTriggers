@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { act, blast, join, newMatch, start, tick, useThrow } from '../src/rules';
 import { arc, Field, launchFor, len, THROW, type Where } from '../src/field';
 
-const at = (home: Where['home'], pos: [number, number] = [0, 0], acc = 5): Where => ({ t: 'where', home, pos, acc, sees: [] });
+const at = (home: Where['home'], pos: [number, number] = [0, 0], acc = 5): Where => ({ t: 'where', run: 1, walked: 0, home, pos, acc, sees: [] });
 const N16 = 16.1 / 111320;
 
 it('throws land at a believable distance', () => {
@@ -50,7 +50,7 @@ it('can catch the thrower, for no points', () => {
 });
 it('survives nonsense from the network', () => {
   const f = new Field();
-  f.report('a', { t: 'where', home: ['x', NaN], pos: null, acc: 'no', sees: [{ id: 5, yaw: NaN, metres: 1e99 }] } as never, 0);
+  f.report('a', { t: 'where', run: 1, walked: 0, home: ['x', NaN], pos: null, acc: 'no', sees: [{ id: 5, yaw: NaN, metres: 1e99 }] } as never, 0);
   const g = f.toss('frag', 'a', NaN, Infinity, ['a'], 0);
   expect(g.t === 'grenade' && g.yaw).toBe(0);
   expect(len([3, 4])).toBe(5);
@@ -87,4 +87,10 @@ it('a flashbang blinds enemies nearby without hurting them', () => {
   expect(e).toHaveLength(1);
   expect(e[0]).toMatchObject({ t: 'flashed', to: 'b' });
   expect(m.players.b.health).toBe(100);
+});
+
+it('measures the zone from where each phone stood, and forgets after a reload', () => {
+  const f = new Field(), where = (id: string, run: number, pos: [number, number]) => f.report(id, { t: 'where', run, walked: 0, home: null, pos, acc: 999, sees: [] }, 0);
+  where('a', 1, [40, 7]); expect(f.fromZone('a')).toBeNull(); f.mark('a'); where('a', 1, [43, 11]); expect(f.fromZone('a')).toBeCloseTo(5);
+  where('a', 2, [0, 0]); expect(f.marked('a')).toBe(false);
 });

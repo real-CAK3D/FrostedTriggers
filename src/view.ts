@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { WEAPONS, type WeaponId, type Zone } from './catalog';
 import type { Camera } from './camera';
 import { arc, heightAt, THROW, THROWN, type Kind } from './field';
-import { buildDrone, buildThrown, caseMaterial, loadGun, loadThrown, type Gun } from './guns3d';
+import { buildDrone, type DroneKind, buildThrown, caseMaterial, loadGun, loadThrown, type Gun } from './guns3d';
 
 const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
 
@@ -278,14 +278,14 @@ export class View {
       if (along < 0 || (best && along > best.metres)) continue;
       const point = dir.clone().multiplyScalar(along);
       if (point.distanceTo(d.pos) > 0.46) continue;
-      const eye = d.obj.getObjectByName('eye')!.getWorldPosition(new THREE.Vector3());
+      const lens = d.obj.getObjectByName('eye')!, eye = lens.getWorldPosition(new THREE.Vector3());
       const closest = dir.clone().multiplyScalar(eye.dot(dir)).distanceTo(eye);
-      best = { id, zone: closest < 0.14 ? 'head' : point.distanceTo(d.pos) > 0.31 ? 'arm' : point.y < d.pos.y - 0.04 ? 'gut' : 'chest', metres: along, point };
+      best = { id, zone: closest < lens.userData.size ? 'head' : point.distanceTo(d.pos) > 0.31 ? 'arm' : point.y < d.pos.y - 0.04 ? 'gut' : 'chest', metres: along, point };
     }
     return best;
   }
-  addDrone(id: string): DroneView {
-    const d = { obj: buildDrone(), pos: new THREE.Vector3() };
+  addDrone(id: string, kind: DroneKind): DroneView {
+    const d = { obj: buildDrone(kind), pos: new THREE.Vector3() };
     this.world.add(d.obj);
     this.drones.set(id, d);
     return d;
@@ -427,6 +427,31 @@ export class View {
   clearGrenades() { for (const n of [...this.grenades.keys()]) this.dropGrenade(n); this.showArc(null); }
 
   /** Drone position on screen, or null when it is behind you. */
+  private posts = new Map<string, { at: [number, number]; obj: THREE.Group; paint: THREE.MeshBasicMaterial[] }>();
+  /** Stands a glowing marker on the ground: the zone, or a teammate who is down. `at` uses the same count as Motion.pos. */
+  setPost(id: string, at: [number, number], radius: number, tint: number, inside = false) {
+    let p = this.posts.get(id);
+    if (!p) {
+      const obj = new THREE.Group(), paint: THREE.MeshBasicMaterial[] = [];
+      const part = (g: THREE.BufferGeometry, opacity: number, fade: boolean) => {
+        if (fade) { // bright at the ground, gone at the top
+          const y = g.attributes.position, c = new Float32Array(y.count * 4); g.computeBoundingBox(); const { min, max } = g.boundingBox!;
+          for (let i = 0; i < y.count; i++) c.set([1, 1, 1, 1 - (y.getY(i) - min.y) / (max.y - min.y)], i * 4);
+          g.setAttribute('color', new THREE.BufferAttribute(c, 4));
+        }
+        const m = new THREE.MeshBasicMaterial({ transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, vertexColors: fade }), o = new THREE.Mesh(g, m); o.renderOrder = -1; paint.push(m); obj.add(o); return o;
+      };
+      part(new THREE.RingGeometry(radius - 0.12, radius + 0.06, 72), 0.95, false).rotation.x = -Math.PI / 2;
+      part(new THREE.CylinderGeometry(radius, radius, radius > 2 ? 1.5 : 0.5, 72, 1, true).translate(0, radius > 2 ? 0.75 : 0.25, 0), 0.34, true);
+      part(new THREE.CylinderGeometry(radius > 2 ? 0.1 : 0.05, radius > 2 ? 0.1 : 0.05, 14, 16, 1, true).translate(0, 7, 0), 0.6, true);
+      this.ground.add(obj); this.posts.set(id, (p = { at, obj, paint }));
+    }
+    p.at = at; for (const m of p.paint) m.color.set(tint);
+    p.obj.children[1].visible = p.obj.children[2].visible = !inside; // from inside, the glow would hide the people you are looking for
+  }
+  dropPost(id: string) { const p = this.posts.get(id); if (!p) return; this.ground.remove(p.obj); p.obj.children.forEach((o) => (o as THREE.Mesh).geometry.dispose()); p.paint.forEach((m) => m.dispose()); this.posts.delete(id); }
+  postIds() { return [...this.posts.keys()]; }
+  runPosts(me: [number, number]) { for (const p of this.posts.values()) p.obj.position.set(p.at[0] - me[0], -THROW.height + 0.03, -(p.at[1] - me[1])); }
   screenOf(p: THREE.Vector3): { x: number; y: number; ahead: boolean } {
     const local = p.clone().applyQuaternion(this.look.clone().invert());
     const f = this.cam.screenFocal, z = Math.max(0.01, Math.abs(local.z));
@@ -557,7 +582,7 @@ export class View {
     this.worldCam.position.y = -0.75 * this.lowAt; // everything rises as you drop
     for (const d of this.drones.values()) {
       d.obj.position.copy(d.pos); d.obj.lookAt(0, 0, 0);
-      d.obj.children.forEach((o) => { if (o.name === 'blade') o.rotation.y += 38 * dt; });
+      d.obj.traverse((o) => { if (o.name.startsWith('blade')) o.rotateY(38 * dt); });
     }
 
     this.worldCam.quaternion.copy(this.look);
@@ -581,6 +606,7 @@ export class Motion {
   private target = new THREE.Quaternion();
   compass = false; // true once we know which way north is
   useCompass = true; // practice doesn't need it
+  readonly run = Math.floor(Math.random() * 1e6); // tells the host when the page was reloaded
   pos: [number, number] = [0, 0]; // metres moved, from steps and GPS together
   gps: { home: [number, number]; acc: number } | null = null;
   private watching = false;
@@ -594,7 +620,8 @@ export class Motion {
   /** Direction faced, measured from north. */
   get yaw() { return this.heading + this.view.north; }
   get pitch() { return Math.asin(THREE.MathUtils.clamp(new THREE.Vector3(0, 0, -1).applyQuaternion(this.target).y, -1, 1)); }
-  step(metres: number, turn = 0) { const y = this.yaw + turn; this.pos = [this.pos[0] - Math.sin(y) * metres, this.pos[1] + Math.cos(y) * metres]; }
+  walked = 0; // metres by footsteps alone
+  step(metres: number, turn = 0) { this.walked += metres; const y = this.yaw + turn; this.pos = [this.pos[0] - Math.sin(y) * metres, this.pos[1] + Math.cos(y) * metres]; }
 
   /** Asks for location. The answer goes only to the match host. */
   locate(done: (ok: boolean) => void) {
@@ -603,7 +630,8 @@ export class Motion {
     this.watching = true;
     navigator.geolocation.watchPosition((p) => {
       const { latitude: la, longitude: lo, accuracy: acc } = p.coords;
-      if (!this.gps) { this.pos = [0, 0]; this.gps = { home: [la, lo], acc }; done(true); return; }
+      // Keep counting from where the steps had got to, so places already marked stay put.
+      if (!this.gps) { this.gps = { home: [la - this.pos[1] / 111320, lo - this.pos[0] / (111320 * Math.cos((la * Math.PI) / 180))], acc }; done(true); return; }
       this.gps.acc = acc;
       if (acc > 30) return;
       const n = (la - this.gps.home[0]) * 111320, e = (lo - this.gps.home[1]) * 111320 * Math.cos((la * Math.PI) / 180), k = 0.2 * Math.min(1, 8 / acc);
