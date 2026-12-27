@@ -302,10 +302,22 @@ export class View {
     }
     return best;
   }
+  /** Real AR: how far out something in this direction can be before a real wall or piece of furniture would swallow it. Null when we can't tell. */
+  roomTo(p: THREE.Vector3): number | null {
+    if (!this.real.hasDepth) return null; const q = this.real.spotOf(p); if (!q) return null;
+    const seen = [[0, 0], [-0.05, 0], [0.05, 0], [0, -0.04], [0, 0.04]].map(([x, y]) => this.real.depthAt(q.x + x, q.y + y)).filter((d): d is number => d !== null).sort((a, b) => a - b);
+    return seen.length < 3 ? null : (seen[seen.length >> 1] / q.ahead) * p.length();
+  }
+  /** A damaged drone leaks smoke and spits sparks. */
+  smoulder(id: string, sick: number) {
+    const d = this.drones.get(id); if (!d?.obj.visible) return; const at = this.toSite(d.obj.position);
+    this.puff(at, this.smoke, 0.1 + sick * 0.12, 0.8 + sick * 0.8, 0.5, false, new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.5 + Math.random() * 0.3, (Math.random() - 0.5) * 0.3), 0x2a2725, this.fx.site, 0.3 + sick * 0.3);
+    if (Math.random() < sick * 0.35) this.fx.flare(at, 7, 3, undefined, 0.7);
+  }
   /** Real AR: is this point behind something real? Null when it isn't in the picture. */
   behindReal(p: THREE.Vector3): boolean | null {
     if (!this.real.hasDepth) return null;
-    const q = this.real.spotOf(p), d = q && this.real.depthAt(q.x, q.y); return q && d != null ? d < q.ahead - 0.6 - q.ahead * 0.06 : null;
+    const q = this.real.spotOf(p), d = q && this.real.depthAt(q.x, q.y); return q && d != null ? d * 1.18 + 0.3 < q.ahead : null;
   }
   addDrone(id: string, kind: DroneKind, size = 1): DroneView {
     const d: DroneView = { size, obj: buildDrone(kind), pos: new THREE.Vector3(), push: new THREE.Vector3(), pushing: new THREE.Vector3(), tilt: new THREE.Vector3(), shade: this.fx.shadow() };

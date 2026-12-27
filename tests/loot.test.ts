@@ -22,7 +22,7 @@ describe('crates', () => {
   it('needs you to be there', () => { const m = game(); put(m, ['bandage'], [6, 0]); expect(act(m, 'a', { t: 'open', crate: 99 }, 100)[0]).toMatchObject({ t: 'refused' }); });
   it('gives rounds when you already have the gun, and no level is needed', () => {
     const m = game(); put(m, ['gun:smg']); expect(cantTake(m.players.a, 'gun:smg', 0)).toBeNull(); act(m, 'a', { t: 'open', crate: 99 }, 100); act(m, 'a', { t: 'take', crate: 99, item: 'gun:smg' }, 1000);
-    put(m, ['gun:smg']); const had = m.players.a.guns.smg!.reserve; act(m, 'a', { t: 'open', crate: 99 }, 2000); act(m, 'a', { t: 'take', crate: 99, item: 'gun:smg' }, 3000); expect(m.players.a.guns.smg!.reserve).toBe(had + 30);
+    put(m, ['gun:smg']); const had = m.players.a.guns.smg!.reserve; act(m, 'a', { t: 'open', crate: 99 }, 2000); act(m, 'a', { t: 'take', crate: 99, item: 'gun:smg' }, 3000); expect(m.players.a.guns.smg!.reserve).toBe(had + 60);
   });
   it('stays in rooms you can walk to', () => {
     const w: Wall[] = [[[-3, -3], [3, -3]], [[3, -3], [3, 3]], [[3, 3], [-3, 3]], [[-3, 3], [-3, -3]], [[0.8, -3], [0.8, 0.5]], [[0.8, 1.6], [0.8, 3]]]; // two rooms joined by a doorway

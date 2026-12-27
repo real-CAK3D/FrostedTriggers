@@ -70,7 +70,7 @@ describe('reload and shop', () => {
     shoot(m, 5300);
     expect(m.players.a.guns.pistol!.mag).toBe(14);
     tick(m, 5200 + WEAPONS.pistol.reloadMs);
-    expect(m.players.a.guns.pistol).toEqual({ mag: 16, reserve: 13 });
+    expect(m.players.a.guns.pistol).toEqual({ mag: 16, reserve: 43 });
   });
   it('sells armor that soaks damage, and refuses when broke', () => {
     const m = game();
@@ -189,7 +189,7 @@ describe('levels and weight', () => {
   });
   it('never leaves anyone without rounds or money for good', () => {
     const m = game(), a = m.players.a; a.points = 0; a.guns.pistol = { mag: 0, reserve: 0 };
-    tick(m, 6000); expect(tick(m, 16100)).toContainEqual({ t: 'found', id: 'a', rounds: 5 }); expect(a.guns.pistol!.reserve).toBe(5);
+    tick(m, 6000); expect(tick(m, 16100)).toContainEqual({ t: 'found', id: 'a', rounds: 10 }); expect(a.guns.pistol!.reserve).toBe(10);
   });
   it('burns hurt but do not bleed', () => { const m = game(); blast(m, 'a', 'fire', [{ id: 'b', metres: 1 }], 5000); expect(m.players.b.health).toBe(87); expect(m.players.b.bleed).toBe(0); });
 });
@@ -286,7 +286,7 @@ describe('ducking', () => {
 describe('realistic rules', () => {
   it('drops the old magazine, all but the round in the chamber', () => {
     const m = game(); m.real = true; shoot(m, 5000); act(m, 'a', { t: 'reload' }, 5200); tick(m, 9000);
-    expect(m.players.a.guns.pistol).toEqual({ mag: 16, reserve: 0 });
+    expect(m.players.a.guns.pistol).toEqual({ mag: 16, reserve: 30 });
   });
   it('refuses a swap that would leave you with less', () => {
     const m = game(); m.real = true; m.players.a.guns.pistol = { mag: 10, reserve: 4 };

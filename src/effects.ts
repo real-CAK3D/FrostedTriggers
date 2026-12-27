@@ -29,7 +29,7 @@ const FRAG = 'uniform sampler2D map; uniform vec2 grid; uniform float frame, sol
 export interface Flip { m: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>; age: number; fps: number; life: number; loop: boolean; swell: number; size: number }
 
 interface Bit { p: THREE.Vector3; v: THREE.Vector3; q: THREE.Quaternion; w: THREE.Vector3; size: number; life: number; full: number }
-interface Wreck { obj: THREE.Object3D; b: Bit; age: number; next: number; down: boolean; shade: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> }
+interface Wreck { obj: THREE.Object3D; b: Bit; age: number; next: number; down: boolean; fire: Flip | null; shade: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> }
 const BITS = 150, SPARKS = 220, MARKS = 48;
 
 export class Effects {
@@ -123,11 +123,13 @@ export class Effects {
   wreck(obj: THREE.Object3D, at: THREE.Vector3, v: THREE.Vector3) {
     if (this.wrecks.length > 5) this.scrap(this.wrecks.shift()!);
     const shade = this.shadow(); obj.position.copy(at); this.site.add(obj, shade);
-    this.wrecks.push({ obj, b: { p: obj.position, v, q: obj.quaternion, w: new THREE.Vector3(rnd(-5, 5), rnd(-6, 6), rnd(-5, 5)), size: 0.16, life: 9, full: 9 }, age: 0, next: 0, down: false, shade });
-    this.flare(at, 46, 7); this.spray(at, 14, 4, [0.008, 0.03]); this.shine(at, 9); // sparks and smoke, no fireball: drones carry no explosives
+    const fire = this.flip('fire', at, 0.62, { life: 1e9 });
+    this.wrecks.push({ fire, obj, b: { p: obj.position, v, q: obj.quaternion, w: new THREE.Vector3(rnd(-5, 5), rnd(-6, 6), rnd(-5, 5)), size: 0.3, life: 24, full: 24 }, age: 0, next: 0, down: false, shade });
+    // The battery goes up: a fireball in the air and parts everywhere. It hurts nobody.
+    this.flip('boom', at.clone().setY(at.y - 0.7), 2.7, { fps: 24, life: 2.4, swell: 0.12 }); this.flare(at, 90, 10, undefined, 1.2); this.spray(at, 34, 6.5, [0.008, 0.034]); this.shine(at, 70);
     for (let i = 0; i < 5; i++) this.puff(at, 0.3, rnd(0.7, 1.3), 0.7, new THREE.Vector3(rnd(-0.6, 0.6), rnd(0.1, 0.8), rnd(-0.6, 0.6)), 0x3a3734, 0.45);
   }
-  private scrap(w: Wreck) { w.obj.removeFromParent(); w.shade.removeFromParent(); w.shade.material.dispose(); }
+  private scrap(w: Wreck) { if (w.fire) this.drop(w.fire); w.obj.removeFromParent(); w.shade.removeFromParent(); w.shade.material.dispose(); }
   shadow() { const m = new THREE.Mesh(this.plane, new THREE.MeshBasicMaterial({ map: this.art.blob, transparent: true, depthWrite: false })); m.rotation.x = -Math.PI / 2; m.renderOrder = -1; return m; }
 
   /** Falls, bounces off the floor and any marked wall. Returns how hard it hit, if it did. */
@@ -163,10 +165,11 @@ export class Effects {
     this.wrecks = this.wrecks.filter((w) => {
       w.age += dt; const hit = this.move(w.b, dt, 0.3); spin(w.b);
       if (hit > 1.2) { this.onThud(w.b.p, hit); this.flare(w.b.p, 10 + hit * 4, 3 + hit * 0.5); this.spray(w.b.p, 6, 2.5, [0.006, 0.02]); if (!w.down) this.puff(w.b.p, 0.5, 1.2, 0.9, new THREE.Vector3(0, 0.3, 0), 0x9a8b78, 0.45); w.down = true; }
-      if ((w.next -= dt) < 0 && w.age < 7.5) { w.next = w.down ? 0.16 : 0.05; this.puff(w.b.p, w.down ? 0.22 : 0.3, w.down ? 2 : 0.9, 0.5, new THREE.Vector3(rnd(-0.1, 0.1), rnd(0.5, 0.9), rnd(-0.1, 0.1)), 0x211f1d, 0.5); if (Math.random() < 0.12) this.flare(w.b.p, 4, 2.2); }
-      if (w.age > 8.4) w.obj.scale.multiplyScalar(1 - Math.min(1, dt * 7));
-      w.shade.position.set(w.b.p.x, 0.016, w.b.p.z); w.shade.scale.setScalar(0.9 + w.b.p.y * 0.4); w.shade.material.opacity = (0.85 / (1 + w.b.p.y)) * Math.min(1, Math.max(0, 9 - w.age) * 2);
-      if (w.age < 9) return true; this.scrap(w); return false;
+      if ((w.next -= dt) < 0 && w.age < 17) { w.next = w.down ? 0.2 : 0.05; this.puff(w.b.p.clone().setY(w.b.p.y + (w.down ? 0.6 : 0)), w.down ? 0.42 : 0.4, w.down ? 2.4 : 0.9, 0.7, new THREE.Vector3(rnd(-0.1, 0.1), rnd(0.5, 0.9), rnd(-0.1, 0.1)), 0x211f1d, 0.5); if (Math.random() < 0.12) this.flare(w.b.p, 4, 2.2); }
+      if (w.fire) { const s = Math.min(1, w.age * 4) * Math.max(0, Math.min(1, (13 - w.age) / 4)) * (w.down ? 1.9 : 1.2); const eye = this.site.worldToLocal(way.set(0, 0, 0)).sub(w.b.p).setY(0).setLength(0.5); w.fire.m.position.set(w.b.p.x + eye.x, w.b.p.y - (w.down ? 0.2 : 0.35), w.b.p.z + eye.z); w.fire.m.material.uniforms.size.value.set(s, s); if (w.age > 13) { this.drop(w.fire); w.fire = null; } }
+      if (w.age > 22) { w.b.size = -9; w.obj.position.y = 0.3 - (w.age - 22) * 0.3; } // sinks away long after the fight has moved on
+      w.shade.position.set(w.b.p.x, 0.016, w.b.p.z); w.shade.scale.setScalar(0.9 + w.b.p.y * 0.4); w.shade.material.opacity = (0.85 / (1 + w.b.p.y)) * Math.min(1, Math.max(0, 23 - w.age));
+      if (w.age < 24) return true; this.scrap(w); return false;
     });
     this.lit *= Math.exp(-dt * (this.flicker ? 3 : 7)); this.light.intensity = this.lit < 0.05 ? 0 : this.lit * (this.flicker ? rnd(0.7, 1.1) : 1);
     for (let i = this.marks.length - 1; i >= 0; i--) { const left = (this.marks[i].until - now) / 4000; if (left <= 0) this.unmark(i); else this.marks[i].m.material.opacity = Math.min(1, left); }

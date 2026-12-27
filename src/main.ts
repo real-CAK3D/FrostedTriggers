@@ -68,7 +68,7 @@ function show(s: typeof screenName) {
   document.body.dataset.screen = s;
   view.showGun = s === 'play' || s === 'home';
   if (view.onHome !== (s === 'home')) { view.setHome(s === 'home'); if (s === 'home') frost.reset(); }
-  if (s !== 'play') { pings.length = 0; $('pings').innerHTML = ''; $('haze').style.opacity = '0'; view.clearKits(); look(0); openMap(false); view.setAir(null); document.body.style.setProperty('--wash', 'transparent'); view.clearCrates(); view.runRing(null, zoneSpot, 0); trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); duck(false); document.body.classList.remove('faint', 'real'); letGo(false); film.stop(); recorder.clear(); document.body.classList.remove('watching', 'replaying'); reviving(false); view.postIds().forEach((id) => view.dropPost(id)); view.setWalls([], zoneSpot); view.preview(null, null, undefined, false); testAt = 0; view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
+  if (s !== 'play') { sound.hushHum(); pings.length = 0; $('pings').innerHTML = ''; $('haze').style.opacity = '0'; view.clearKits(); look(0); openMap(false); view.setAir(null); document.body.style.setProperty('--wash', 'transparent'); view.clearCrates(); view.runRing(null, zoneSpot, 0); trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); duck(false); document.body.classList.remove('faint', 'real'); letGo(false); film.stop(); recorder.clear(); document.body.classList.remove('watching', 'replaying'); reviving(false); view.postIds().forEach((id) => view.dropPost(id)); view.setWalls([], zoneSpot); view.preview(null, null, undefined, false); testAt = 0; view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
 }
 let toastTimer = 0;
 function toast(t: string) {
@@ -219,7 +219,7 @@ addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer =
 addEventListener('appinstalled', () => { installer = null; $('install').hidden = true; });
 
 // ---- Practice: drones play by the same rules as people ---------------------------------------
-interface Drone { home: Vec; up: number; far: number; phase: number; speed: number; shootAt: number; hidden: number; moved: number }
+interface Drone { home: Vec; up: number; far: number; phase: number; speed: number; shootAt: number; hidden: number; moved: number; room: number; gone: boolean; backAt: number; puffAt: number }
 const drones = new Map<string, Drone>();
 function startPractice() {
   drones.clear(); view.clearDrones();
@@ -234,7 +234,7 @@ function startPractice() {
       const id = `drone${i}`;
       join(m, id, `Drone ${i + 1}`);
       m.players[id].team = 2;
-      drones.set(id, { home: along(base + (i - 1.5) * 0.55, view.real.on ? 2.6 + i * 0.5 : 4 + i * 2).map((v, k) => v + motion.pos[k]) as Vec, up: 1.45 + i * 0.25, far: view.real.on ? 3.4 + i * 0.4 : 4.6 + i * 2, hidden: 0, moved: now, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + lead + 6000 + i * 1500 });
+      drones.set(id, { home: along(base + (i - 1.5) * 0.55, view.real.on ? 2.6 + i * 0.5 : 4 + i * 2).map((v, k) => v + motion.pos[k]) as Vec, up: 1.45 + i * 0.25, far: view.real.on ? 3.4 + i * 0.4 : 4.6 + i * 2, hidden: 0, moved: now, room: 99, gone: false, backAt: 0, puffAt: 0, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + lead + 6000 + i * 1500 });
       view.addDrone(id, i % 2 ? 'fighter' : 'walker');
     }
     return start(m, now, lead);
@@ -255,8 +255,16 @@ function runDrones() {
       d.home = [d.home[0] + (away[0] / far) * go * dt, d.home[1] + (away[1] / far) * go * dt];
     }
     const sway = view.real.on ? 0.55 : 0.9;
-    v.pos.copy(view.place(d.home[0] - motion.pos[0] + Math.sin(wave) * sway, d.home[1] - motion.pos[1] + Math.cos(wave * 0.7) * sway * 0.6, d.up - view.tall + Math.sin(wave * 1.5) * 0.18));
-    v.obj.visible = !p?.outUntil;
+    // Comes back by flying in from above, not by popping up.
+    const out = !!p?.outUntil; if (d.gone && !out) d.backAt = now; d.gone = out;
+    const down = d.backAt ? Math.max(0, 1 - (now - d.backAt) / 1600) : 0;
+    v.pos.copy(view.place(d.home[0] - motion.pos[0] + Math.sin(wave) * sway, d.home[1] - motion.pos[1] + Math.cos(wave * 0.7) * sway * 0.6, d.up - view.tall + Math.sin(wave * 1.5) * 0.18 + down * down * 5));
+    // Keeps this side of real walls. Something right in front of you still hides it, so people and furniture work as cover.
+    const room = view.roomTo(v.pos), far = v.pos.length(); if (room !== null && room > 1.6) d.room += (room - 0.45 - d.room) * Math.min(1, dt * (room - 0.45 < d.room ? 14 : 0.8));
+    if (d.room < far) v.pos.multiplyScalar(Math.max(1.2, d.room) / far);
+    v.obj.visible = !out;
+    const sick = p ? Math.max(0, 1 - p.health / 70) : 0;
+    if (out || s.match.phase !== 'live' || waiting()) sound.hushHum(id); else { sound.hum(id, v.pos.length(), sideOf([v.pos.x, -v.pos.z]), sick); if (sick > 0.1 && now > d.puffAt) { d.puffAt = now + 260 - sick * 170; view.smoulder(id, sick); } }
     s.field?.report(id, { t: 'where', run: 0, walked: 0, fine: true, home: null, pos: [v.pos.x + motion.pos[0], -v.pos.z + motion.pos[1]], acc: 1, sees: [] }, now);
     s.field?.sight(s.me, id, Math.atan2(-v.pos.x, -v.pos.z), Math.hypot(v.pos.x, v.pos.z), now);
     if (s.match.phase !== 'live' || !p || p.outUntil || now < d.shootAt) continue;
@@ -856,14 +864,17 @@ function hitMark(e: Extract<GameEvent, { t: 'hit' }>) {
   const n = document.createElement('b'); n.className = kind; n.innerHTML = `${e.weapon in THROWN ? THROWN[e.weapon as Kind].short : ZONES[e.zone].name} +${Number(e.points)}${e.streak > 2 ? `<small>${Number(e.streak)} hits in a row</small>` : ''}`; $('numbers').append(n);
   const x = dx + 26 + Math.random() * 26, y = dy - 26 - Math.random() * 16;
   n.animate([{ transform: `translate(${x}px,${y}px)`, opacity: 1 }, { transform: `translate(${x + 8}px,${y - 46}px)`, opacity: 0 }], { duration: 850, easing: 'ease-out' }).onfinish = () => n.remove();
-  sound.hitSound(kind);
+  if (!view.drones.has(e.to)) sound.hitSound(kind);
 }
 function onEvent(e: GameEvent) {
   const mine = session?.me ?? 'p1';
   if (e.t === 'hit') {
     if (e.from === mine && e.to !== mine) {
       if (e.weapon in THROWN) lastAim = [];
-      if (e.cause) sound.hitSound('out'); else hitMark(e);
+      const struck = view.drones.get(e.to), off: Vec | null = struck ? [struck.pos.x, -struck.pos.z] : null;
+      if (struck && off && !e.cause && !(e.weapon in THROWN)) sound.metalHit(struck.pos.length(), sideOf(off), e.zone === 'head');
+      if (struck && off && e.out) sound.droneBoom(struck.pos.length(), sideOf(off));
+      if (e.cause) { if (!struck) sound.hitSound('out'); } else hitMark(e);
       if (e.out && !e.cause) sendReplay(e.to);
       if (e.out) { notice(`${nameOf(e.to)} ${e.cause ? 'bled out' : 'is out'}${e.zone === 'head' ? ', headshot' : ''}${e.cause ? ` +${e.points}` : ''}`); buzz([30, 40, 60]); if (view.drones.has(e.to)) view.crash(e.to); }
     }

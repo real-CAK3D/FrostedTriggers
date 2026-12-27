@@ -343,7 +343,7 @@ export function tick(m: Match, now: number): GameEvent[] {
       p.health = RULES.health;
       p.safeUntil = now + RULES.spawnShieldMs;
       // Nobody comes back without a way to shoot.
-      p.guns.pistol!.mag = WEAPONS.pistol.mag;
+      p.guns.pistol!.mag = WEAPONS.pistol.mag; p.guns.pistol!.reserve = Math.max(p.guns.pistol!.reserve, WEAPONS.pistol.mag * 2);
       p.bandages = Math.max(p.bandages, 1);
       out.push({ t: 'back', id: p.id, left: livesOf(m) - p.outs });
     }

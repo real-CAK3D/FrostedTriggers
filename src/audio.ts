@@ -6,11 +6,13 @@ import { CLIPS } from './clips';
 let ctx: AudioContext | null = null;
 let out: AudioNode;
 let noise: AudioBuffer;
-let ears: BiquadFilterNode, level: GainNode, tunes: GainNode, volume = 0.8, music = 0.45;
+let ears: BiquadFilterNode, level: GainNode, tunes: GainNode, volume = 0.8, music = 0.45, dip: GainNode;
 /** 0 to 1. */
 export function setMusic(v: number) { music = v; if (ctx) tunes.gain.value = v * 1.3; }
 /** Where the soundtrack goes in: past the squeezing that gunshots get, but before ringing ears. */
 export const musicLine = () => (ctx && music > 0 ? { ctx, into: tunes } : null);
+/** The music ducks under a bang, so shots stay the loudest thing. */
+function makeRoom(depth: number, seconds: number) { const g = dip.gain, t = ctx!.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(depth, t, 0.008); g.setTargetAtTime(1, t + seconds, 0.35); }
 /** 0 to 1. */
 export function setVolume(v: number) { volume = v; if (ctx) level.gain.value = v * 1.25; }
 
@@ -20,9 +22,9 @@ export function unlockAudio() {
   ctx = new AudioContext();
   fetchClips();
   const squash = ctx.createDynamicsCompressor();
-  squash.threshold.value = -14; squash.ratio.value = 6; squash.attack.value = 0.001; squash.release.value = 0.12;
+  squash.threshold.value = -9; squash.knee.value = 6; squash.ratio.value = 10; squash.attack.value = 0.003; squash.release.value = 0.09; // lets the crack through, then holds the body up
   ears = ctx.createBiquadFilter(); ears.type = 'lowpass'; ears.frequency.value = 20000; level = ctx.createGain();
-  squash.connect(ears).connect(level).connect(ctx.destination); tunes = ctx.createGain(); tunes.connect(ears); setVolume(volume); setMusic(music);
+  squash.connect(ears).connect(level).connect(ctx.destination); tunes = ctx.createGain(); dip = ctx.createGain(); tunes.connect(dip).connect(ears); setVolume(volume); setMusic(music);
   out = squash;
   noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const d = noise.getChannelData(0);
@@ -34,7 +36,7 @@ async function fetchClips() {
   if (pack || fetching) return;
   fetching = true;
   try {
-    const r = await fetch('./sounds.mp3?v=2');
+    const r = await fetch('./sounds.mp3?v=3');
     if (!r.ok) throw new Error(String(r.status));
     const b = await ctx!.decodeAudioData(await r.arrayBuffer()), d = b.getChannelData(0), end = b.sampleRate * 0.4;
     // Phones add different amounts of silence at the front, so times are counted from the spike placed there.
@@ -111,9 +113,10 @@ export function gunshot(id: WeaponId, far = false, metres = 25, side = 0, quiet 
     play(id, { vol: v * 0.6, muffle: 900, rate: 1.15, pan: side * 0.85 }); hiss(t, 0.07, v, 'bandpass', 1500, 500, 0.7); hiss(t + 0.03, 0.03, v * 0.5, 'highpass', 3500); if (!far && id === 'sniper') { play('boltOpen', { at: 0.42, vol: 0.6, rate: 1.25, handling: true }); play('boltShut', { at: 0.86, vol: 0.6, onPeak: true, handling: true }); }
     return;
   }
+  if (!far) makeRoom(0.35, 0.25);
   if (pack) {
-    if (far) { play(`${id}Far`, { vol: LOUD[id] * Math.min(0.75, 9 / (metres + 7)), at: Math.min(0.5, metres / 340), pan: side * 0.85, muffle: Math.max(2200, 15000 - metres * 160) }); return; }
-    play(id, { vol: LOUD[id] });
+    if (far) { play(`${id}Far`, { vol: LOUD[id] * Math.min(0.62, 7 / (metres + 7)), at: Math.min(0.5, metres / 340), pan: side * 0.85, muffle: Math.max(2200, 15000 - metres * 160) }); return; }
+    play(id, { vol: LOUD[id] * 1.7 });
     if (id === 'shotgun') play('pump', { at: 0.27, vol: 0.55, handling: true });
     if (id === 'sniper') { play('boltOpen', { at: 0.42, vol: 0.6, rate: 1.25, handling: true }); play('boltShut', { at: 0.86, vol: 0.6, onPeak: true, handling: true }); }
     return;
@@ -155,14 +158,45 @@ export function reloadSound(id: WeaponId, ms: number) {
 }
 export const dryFire = () => { if (ctx && !play('dry', { vol: 0.5 })) click(0, 2200, 0.25); };
 export const switchSound = () => { stopHandling(); if (ctx) { click(0, 700, 0.25); click(0.09, 1200, 0.2); } };
+/** A round landing on a person: a dull slap, a crack for the head, a knock on armor. Never a chime. */
 export function hitSound(kind: 'hit' | 'head' | 'out' | 'armor') {
   if (!ctx) return;
   const t = ctx.currentTime;
-  if (kind === 'armor') { tone(t, 0.09, 0.3, 1700, 900, 'triangle'); return; }
-  tone(t, 0.05, 0.4, kind === 'hit' ? 1500 : 2300, 1000, 'triangle');
-  if (kind === 'head') tone(t + 0.04, 0.16, 0.3, 3100, 2900);
-  if (kind === 'out') { tone(t + 0.06, 0.12, 0.35, 1100, 1080, 'triangle'); tone(t + 0.15, 0.22, 0.35, 1650, 1640, 'triangle'); }
+  if (kind === 'armor') { play('ting', { vol: 0.3, rate: 0.62, muffle: 2600 }); hiss(t, 0.06, 0.5, 'lowpass', 1600, 300); return; }
+  hiss(t, 0.05, 0.7, 'lowpass', kind === 'head' ? 4200 : 2200, 350); tone(t, 0.09, 0.55, 210, 70);
+  if (kind === 'head') hiss(t, 0.018, 0.8, 'highpass', 2600);
+  if (kind === 'out') { tone(t + 0.05, 0.2, 0.7, 130, 42); hiss(t + 0.05, 0.16, 0.5, 'lowpass', 900, 180); }
 }
+let tingAt = 0;
+/** A round on a drone's shell. Some skip off and whine away. */
+export function metalHit(metres: number, side: number, lens = false) {
+  if (!ctx || ctx.currentTime < tingAt) return; tingAt = ctx.currentTime + 0.035;
+  const v = Math.min(0.95, 7 / (metres + 4)), at = 0.02 + Math.min(0.2, metres / 340), pan = side * 0.8;
+  if (!play('ting', { vol: v, at, pan, rate: 0.88 + Math.random() * 0.3 })) { clink(metres, side, 'wall', 7); return; }
+  if (lens) for (let i = 0; i < 5; i++) hiss(ctx.currentTime + at + i * 0.03, 0.05, v * 0.35, 'bandpass', 5200 + Math.random() * 3000, 3600, 6); // the glass goes
+  else if (Math.random() < 0.35) play('glance', { vol: v * 0.32, at: at + 0.015, pan: pan + (Math.random() - 0.5) * 0.8, rate: 0.85 + Math.random() * 0.35 });
+}
+/** A drone blowing apart in the air. */
+export function droneBoom(metres: number, side: number) {
+  if (!ctx) return; makeRoom(0.25, 0.8);
+  if (!play('droneBoom', { ...away(metres, side), vol: Math.min(1.1, 11 / (metres + 6)) })) explosion(metres, side);
+}
+interface Hum { all: GainNode; pan: StereoPannerNode; tone: OscillatorNode[]; air: BiquadFilterNode; stop: () => void }
+const hums = new Map<string, Hum>();
+/** Rotors you can hear coming, louder up close. `sick` is 0 to 1: a damaged drone labours and stutters. */
+export function hum(id: string, metres: number, side: number, sick: number) {
+  if (!ctx) return; let h = hums.get(id); const c = ctx, t = c.currentTime;
+  if (!h) {
+    const all = c.createGain(), pan = c.createStereoPanner(), air = c.createBiquadFilter(), mix = c.createGain(), wind = c.createBufferSource(), windy = c.createGain(), soft = c.createBiquadFilter(), k = 0.9 + Math.random() * 0.25;
+    all.gain.value = 0; soft.type = 'lowpass'; soft.frequency.value = 2600; mix.gain.value = 0.16; air.type = 'bandpass'; air.Q.value = 0.9; air.frequency.value = 1500; windy.gain.value = 0.3;
+    const tones = [148, 151.5, 297, 446].map((f) => { const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f * k; o.detune.value = Math.random() * 12; o.connect(mix); o.start(); return o; });
+    wind.buffer = noise; wind.loop = true; wind.connect(air).connect(windy).connect(all); wind.start(t, Math.random()); mix.connect(soft).connect(all); all.connect(pan).connect(out);
+    h = { all, pan, tone: tones, air, stop: () => { all.gain.setTargetAtTime(0, c.currentTime, 0.03); for (const o of [...tones, wind]) o.stop(c.currentTime + 0.25); setTimeout(() => pan.disconnect(), 500); } }; hums.set(id, h);
+  }
+  h.all.gain.setTargetAtTime(Math.min(0.34, 0.62 / (metres + 0.8)) * (sick > 0.3 && Math.random() < sick * 0.2 ? 0.35 : 1), t, 0.07); h.pan.pan.setTargetAtTime(Math.max(-0.9, Math.min(0.9, side)), t, 0.06);
+  for (const o of h.tone) o.detune.setTargetAtTime(Math.sin(t * 2.3 + h.tone.length) * 35 - sick * 260 + (Math.random() - 0.5) * 420 * sick, t, 0.08);
+}
+export function hushHum(id?: string) { for (const [k, h] of [...hums]) if (!id || k === id) { h.stop(); hums.delete(k); } }
 export function hurtSound() {
   if (!ctx) return;
   tone(ctx.currentTime, 0.16, 0.7, 150, 45);
@@ -178,9 +212,9 @@ export function chime(good: boolean) {
 // Sound takes time to arrive, and distance takes the edge off it.
 const away = (metres: number, side: number): Play => ({ at: Math.min(0.5, metres / 340), pan: side * 0.8, muffle: Math.max(1200, 16000 - metres * 380) });
 export function explosion(metres: number, side = 0) {
-  if (!ctx) return;
+  if (!ctx) return; makeRoom(0.2, 1.2);
   const t = ctx.currentTime + Math.min(0.5, metres / 340), v = Math.min(1, 9 / (metres + 6));
-  if (play('blast', { ...away(metres, side), vol: Math.min(1.3, v * 1.5), rate: 0.92 })) { tone(t, 0.5, v * 0.6, 85, 26); return; }
+  if (play('blast', { ...away(metres, side), vol: Math.min(1.3, v * 1.5), rate: 0.94 + Math.random() * 0.08 })) return;
   hiss(t, 0.06, v, 'highpass', 1800); hiss(t, 0.7, v, 'lowpass', 2600, 90); hiss(t + 0.05, 2, v * 0.45, 'lowpass', 700, 60);
   tone(t, 0.6, v, 95, 24); tone(t, 0.25, v * 0.6, 180, 40, 'triangle');
 }
@@ -219,6 +253,7 @@ export function clink(metres: number, side: number, on: string, speed: number, g
 /** A drone hitting the ground. */
 export function crash(metres: number, side: number, speed: number) {
   if (!ctx) return; const t = ctx.currentTime, v = Math.min(1, speed / 6) * Math.min(1, 7 / (metres + 4));
+  if (play('droneFall', { vol: v, pan: side * 0.8, rate: 0.9 + Math.random() * 0.2 })) return;
   tone(t, 0.16, v * 0.7, 120, 45); hiss(t, 0.12, v * 0.6, 'lowpass', 2400, 400); for (let i = 0; i < 4; i++) clink(metres, side, 'floor', speed * (0.9 - i * 0.2));
 }
 /** Tearing open a dressing and winding it on. */

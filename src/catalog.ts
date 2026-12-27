@@ -41,12 +41,12 @@ export interface Weapon {
 }
 
 export const WEAPONS: Record<WeaponId, Weapon> = {
-  pistol: { id: 'pistol', name: 'M9 Sidearm', kind: '9mm pistol', price: 0, damage: 24, pellets: 1, rpm: 380, auto: false, mag: 15, reserve: 15, crate: 15, level: 1, kg: 0.9, roundKg: 0.012, soak: 0.75, reloadMs: 1500, spread: 0.018, adsSpread: 0.005, recoil: 0.022, range: 12, zoom: 1.3, ammoPrice: 30, chamber: true },
-  smg: { id: 'smg', name: 'V9 Compact', kind: '9mm submachine gun', price: 250, damage: 17, pellets: 1, rpm: 800, auto: true, mag: 30, reserve: 30, crate: 30, level: 3, kg: 2.9, roundKg: 0.012, soak: 0.7, reloadMs: 1900, spread: 0.03, adsSpread: 0.012, recoil: 0.011, range: 10, zoom: 1.4, ammoPrice: 45, chamber: true },
-  rifle: { id: 'rifle', name: 'C4 Carbine', kind: '5.56 assault rifle', price: 350, damage: 27, pellets: 1, rpm: 700, auto: true, mag: 30, reserve: 30, crate: 30, level: 4, kg: 2.9, roundKg: 0.012, soak: 0.5, reloadMs: 2200, spread: 0.026, adsSpread: 0.006, recoil: 0.016, range: 25, zoom: 1.8, ammoPrice: 60, chamber: true },
-  shotgun: { id: 'shotgun', name: 'P12 Pump', kind: '12 gauge shotgun', price: 200, damage: 13, pellets: 8, rpm: 70, auto: false, mag: 6, reserve: 6, crate: 6, level: 2, kg: 3.2, roundKg: 0.05, soak: 0.8, reloadMs: 2800, spread: 0.055, adsSpread: 0.04, recoil: 0.06, range: 6, zoom: 1.2, ammoPrice: 35 },
-  sniper: { id: 'sniper', name: 'L96 Longbow', kind: '.308 bolt-action rifle', price: 450, damage: 85, pellets: 1, rpm: 45, auto: false, mag: 5, reserve: 5, crate: 5, level: 5, kg: 6.5, roundKg: 0.025, soak: 0.3, reloadMs: 3000, spread: 0.07, adsSpread: 0.0008, recoil: 0.075, range: 60, zoom: 4, ammoPrice: 50, chamber: true },
-  lmg: { id: 'lmg', name: 'M60 Bulldog', kind: '7.62 machine gun', price: 600, damage: 30, pellets: 1, rpm: 550, auto: true, mag: 100, reserve: 0, crate: 50, level: 6, kg: 8.5, roundKg: 0.03, soak: 0.4, reloadMs: 4600, spread: 0.042, adsSpread: 0.015, recoil: 0.02, range: 30, zoom: 1.5, ammoPrice: 90 },
+  pistol: { id: 'pistol', name: 'M9 Sidearm', kind: '9mm pistol', price: 0, damage: 24, pellets: 1, rpm: 380, auto: false, mag: 15, reserve: 45, crate: 30, level: 1, kg: 0.9, roundKg: 0.012, soak: 0.75, reloadMs: 1500, spread: 0.018, adsSpread: 0.005, recoil: 0.022, range: 12, zoom: 1.3, ammoPrice: 30, chamber: true },
+  smg: { id: 'smg', name: 'V9 Compact', kind: '9mm submachine gun', price: 250, damage: 17, pellets: 1, rpm: 800, auto: true, mag: 30, reserve: 60, crate: 60, level: 3, kg: 2.9, roundKg: 0.012, soak: 0.7, reloadMs: 1900, spread: 0.03, adsSpread: 0.012, recoil: 0.011, range: 10, zoom: 1.4, ammoPrice: 45, chamber: true },
+  rifle: { id: 'rifle', name: 'C4 Carbine', kind: '5.56 assault rifle', price: 350, damage: 27, pellets: 1, rpm: 700, auto: true, mag: 30, reserve: 60, crate: 60, level: 4, kg: 2.9, roundKg: 0.012, soak: 0.5, reloadMs: 2200, spread: 0.026, adsSpread: 0.006, recoil: 0.016, range: 25, zoom: 1.8, ammoPrice: 60, chamber: true },
+  shotgun: { id: 'shotgun', name: 'P12 Pump', kind: '12 gauge shotgun', price: 200, damage: 13, pellets: 8, rpm: 70, auto: false, mag: 6, reserve: 12, crate: 12, level: 2, kg: 3.2, roundKg: 0.05, soak: 0.8, reloadMs: 2800, spread: 0.055, adsSpread: 0.04, recoil: 0.06, range: 6, zoom: 1.2, ammoPrice: 35 },
+  sniper: { id: 'sniper', name: 'L96 Longbow', kind: '.308 bolt-action rifle', price: 450, damage: 85, pellets: 1, rpm: 45, auto: false, mag: 5, reserve: 10, crate: 10, level: 5, kg: 6.5, roundKg: 0.025, soak: 0.3, reloadMs: 3000, spread: 0.07, adsSpread: 0.0008, recoil: 0.075, range: 60, zoom: 4, ammoPrice: 50, chamber: true },
+  lmg: { id: 'lmg', name: 'M60 Bulldog', kind: '7.62 machine gun', price: 600, damage: 30, pellets: 1, rpm: 550, auto: true, mag: 100, reserve: 0, crate: 50, level: 6, kg: 8.5, roundKg: 0.03, soak: 0.4, reloadMs: 4600, spread: 0.042, adsSpread: 0.015, recoil: 0.02, range: 30, zoom: 1.5, ammoPrice: 55 },
 };
 export const WEAPON_ORDER: WeaponId[] = ['pistol', 'smg', 'rifle', 'shotgun', 'sniper', 'lmg'];
 
@@ -111,7 +111,7 @@ export const RULES = {
   health: 100,
   maxArmor: 100,
   lives: 3, // times you come back; the next one is the end
-  carryKg: 8,
+  carryKg: 9,
   levelKg: 0.5, // extra carried for each level gained
   startPoints: 100,
   startBandages: 2,
@@ -124,8 +124,8 @@ export const RULES = {
   survivorPoints: 150,
   streakStep: 0.1, // each hit in a row pays this much more
   streakMax: 5,
-  scrapRounds: 5, // for anyone with no rounds and no money
-  scrapMs: 10000,
+  scrapRounds: 10, // for anyone with no rounds and no money
+  scrapMs: 7000,
   realDamage: 1.5, // with realistic rules
   matchMinutes: [3, 5, 10],
   maxPlayers: 8,

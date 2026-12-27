@@ -26,7 +26,7 @@ const link = (href: string, text: string) => `<a href="${href}" target="_blank" 
 export const credits = () => `<h2>Credits</h2>
   <p>The weapons, grenades and drones were modelled by these artists and shared under ${link(BY, 'CC BY 4.0')}. For this game they were made smaller, split into moving parts, and had brand names removed.</p>
   <ul class="list">${MODELS.map(([name, title, artist, page]) => `<li><span>${name}<small>${link(page, title)} by ${artist}</small></span></li>`).join('')}</ul>
-  <p>The sounds are real recordings, shared under ${link('https://creativecommons.org/publicdomain/zero/1.0/', 'CC0')}.</p>
+  <p>The sounds are real recordings, shared under ${link('https://creativecommons.org/publicdomain/zero/1.0/', 'CC0')}. Bullets on metal, rotors and the extra weight under each bang were made for this game.</p>
   <ul class="list">${SOUNDS.map(([what, who, page]) => `<li><span>${what}<small>${link(page, who)}</small></span></li>`).join('')}</ul>
   <p>Title music: <a href="https://opengameart.org/content/determined-pursuit-epic-orchestra-loop" target="_blank" rel="noopener">Determined Pursuit</a> by Emma_MA. Lobby and match music: <a href="https://opengameart.org/content/electric-city" target="_blank" rel="noopener">Electric City</a> by Tsorthan Grove. Both are CC0. The win and lose pieces were written for this game.</p>
   <div class="actions"><button class="big" data-act="credits">Back</button></div>`;
