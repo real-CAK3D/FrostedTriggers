@@ -10,18 +10,20 @@ import { Player as Projector, Recorder, type Pic } from './film';
 import { Frost } from './frost';
 import { PAGES, REAL, type PageId } from './pages';
 import { addToRecord, clearRecord, DRONES, set, settings } from './settings';
-import { ARMOR, BANDAGE, DUCK, FAIR, LEVELS, REVIVE, MAKE_MS, PACKS, PART_ORDER, PARTS, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId, type Zone, ZONE, ZONE_ORDER, ZONES } from './catalog';
-import { act, areEnemies, burden, cantBuy, carryLimit, heldBy, helperOf, join, levelOf, loadOf, mayWatch, needsSpot, onBelt, powered, priceOf, ranking, setMode, sideOf as teamOf, start, teamScores, zoneTarget, type BuyId, type GameEvent, type Pellet, type Player, weightOf } from './rules';
+import { fitsOn, MOD_ORDER, MODS, type ModId, tuned, ARMOR, BANDAGE, DUCK, FAIR, LEVELS, REVIVE, MAKE_MS, PACKS, PART_ORDER, PARTS, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId, type Zone, ZONE, ZONE_ORDER, ZONES } from './catalog';
+import { act, areEnemies, burden, cantBuy, carryLimit, heldBy, helperOf, join, levelOf, loadOf, mayWatch, needsSpot, onBelt, powered, priceOf, ranking, setMode, sideOf as teamOf, start, teamScores, zoneTarget, type BuyId, type GameEvent, type PingKind, type Pellet, type Player, weightOf } from './rules';
 import { identify, LOOK_SIZE, metresAway, mismatch, shapeOf, zoneAt, type Body } from './aim';
 import { RoomScan, type Spot } from './scan';
-import { compass, full, mini, THEMES, themeOf, type Seen } from './map';
+import { endTune, playing, playTune, quiet as hushMusic } from './music';
+import type { Tune } from './tunes';
+import { compass, full, mini, PING, THEMES, themeOf, type Seen } from './map';
 import { AREAS, LOOT, placeCrate, reachOf, type Crate } from './loot';
 import { createMaker, ft } from './maker';
 import { danger, fetchLand, shapesFrom, type Land } from './land';
 import * as board from './board';
 import { Radio } from './radio';
 import { cantTake, dropsOf, swapFor, ground, hasLoot, livesOf, playReach } from './rules';
-import { along, from as shifted, len, THROW, THROWN, type Kind, type Vec, type Wall } from './field';
+import { along, BELT, from as shifted, len, wallBetween, THROW, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, fly, LOW } from './flight';
 import { plan, setupBody, setupHead, itemsLive, wallsLive, type Here, type Step } from './setup';
 import { Camera } from './camera';
@@ -65,7 +67,7 @@ function show(s: typeof screenName) {
   document.body.dataset.screen = s;
   view.showGun = s === 'play' || s === 'home';
   if (view.onHome !== (s === 'home')) { view.setHome(s === 'home'); if (s === 'home') frost.reset(); }
-  if (s !== 'play') { look(0); openMap(false); view.setAir(null); document.body.style.setProperty('--wash', 'transparent'); view.clearCrates(); view.runRing(null, zoneSpot, 0); trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); duck(false); document.body.classList.remove('faint', 'real'); letGo(false); film.stop(); recorder.clear(); document.body.classList.remove('watching', 'replaying'); reviving(false); view.postIds().forEach((id) => view.dropPost(id)); view.setWalls([], zoneSpot); view.preview(null, null, undefined, false); testAt = 0; view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
+  if (s !== 'play') { pings.length = 0; $('pings').innerHTML = ''; $('haze').style.opacity = '0'; view.clearKits(); look(0); openMap(false); view.setAir(null); document.body.style.setProperty('--wash', 'transparent'); view.clearCrates(); view.runRing(null, zoneSpot, 0); trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); duck(false); document.body.classList.remove('faint', 'real'); letGo(false); film.stop(); recorder.clear(); document.body.classList.remove('watching', 'replaying'); reviving(false); view.postIds().forEach((id) => view.dropPost(id)); view.setWalls([], zoneSpot); view.preview(null, null, undefined, false); testAt = 0; view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
 }
 let toastTimer = 0;
 function toast(t: string) {
@@ -135,6 +137,7 @@ const playerName = () => nameBox.value.trim() || 'Player';
 document.addEventListener('visibilitychange', async () => {
   if (!document.hidden && session) try { wake = await navigator.wakeLock?.request('screen'); } catch { /* fine */ }
   if (document.hidden) trigger = false;
+  hushMusic(document.hidden || !settings.music);
 });
 
 function leaveMatch() {
@@ -174,7 +177,17 @@ function saveRecord(finished: boolean) {
 
 // ---- Settings, how to play, your record --------------------------------------------------------
 let page: PageId | null = null;
+/** What should be playing now. In a match it stays under the sound of the game. */
+let hearing: Tune | null = null;
+function score() {
+  if (hearing) { playTune(hearing, 1); return; }
+  const m = session?.match; if (screenName === 'home' || !m) { playTune('title', 0.9); return; }
+  if (screenName !== 'play') { playTune('waiting', 0.7); return; }
+  playTune(m.endsAt - session!.now() < 60000 ? 'final' : (m.theme in THEMES ? m.theme : 'frost') as Tune, 0.5);
+}
+document.addEventListener('pointerdown', () => sound.unlockAudio(), { once: true }); // browsers stay silent until the first tap
 function openPage(id: PageId | null) {
+  hearing = null;
   page = id; $('page').hidden = !id;
   if (id) { trigger = false; put($('pagebody'), PAGES[id].html()); $('pagetitle').textContent = PAGES[id].title; $('page').scrollTop = 0; }
 }
@@ -182,7 +195,7 @@ function openPage(id: PageId | null) {
 const eyeLevel = () => settings.tall * 0.0254 * 0.87;
 function applySettings() {
   const b = document.body;
-  sound.setVolume(settings.volume / 100);
+  sound.setVolume(settings.volume / 100); sound.setMusic(settings.music / 100); hushMusic(document.hidden || !settings.music);
   wounds.amount = settings.blood; document.body.dataset.blood = settings.blood; if (settings.blood === 'off') wounds.clear();
   view.steady = settings.soft;
   if (!view.real.on) view.tall = eyeLevel();
@@ -190,7 +203,7 @@ function applySettings() {
   b.classList.toggle('lefty', settings.hand === 'left'); b.classList.toggle('bigbuttons', settings.buttons === 'large'); b.classList.toggle('soft', settings.soft);
   b.dataset.sight = settings.sight; b.dataset.sightsize = settings.sightSize;
 }
-$('page').addEventListener('input', (e) => { const el = e.target as HTMLInputElement; if (el.id === 'volume') { set('volume', el.value); applySettings(); } });
+$('page').addEventListener('input', (e) => { const el = e.target as HTMLInputElement; if (el.id === 'volume' || el.id === 'music') { set(el.id, el.value); applySettings(); } });
 $('page').addEventListener('change', (e) => { if ((e.target as HTMLElement).id === 'volume') { sound.unlockAudio(); sound.gunshot('pistol'); } });
 
 /** The weapon behind the glass. */
@@ -236,7 +249,7 @@ function runDrones() {
     const p = s.match.players[id], v = view.drones.get(id);
     if (!v) continue;
     const dt = Math.min(0.1, (now - d.moved) / 1000), wave = t * d.speed * 2 + d.phase; d.moved = now;
-    const behind = view.behindReal(v.pos) ?? false; d.hidden = behind ? d.hidden + dt : 0;
+    const behind = (view.behindReal(v.pos) ?? false) || view.smoked([v.pos.x, -v.pos.z]); d.hidden = behind ? d.hidden + dt : 0;
     if (s.match.goal === 'zone') d.home = along(d.phase * 1.6 + Math.sin(wave) * 0.55, 5.2 + d.phase * 0.3 + 2.8 * Math.sin(t * 0.35 + d.phase)).map((n, k) => n + zoneSpot[k]) as Vec; // in and out of the zone
     else { // hangs around in the real place: comes after you when you walk off, backs away when you crowd it
       const away: Vec = [d.home[0] - motion.pos[0], d.home[1] - motion.pos[1]], far = len(away) || 0.1, go = far > d.far + 0.6 || (d.hidden > 1.5 && far > 1.9) ? -1.3 : far < 1.7 ? 1 : 0;
@@ -360,6 +373,7 @@ function seenNow(s: Session): Seen {
     walls, land: m.indoor ? null : land, theme: m.theme, reach: maker.on ? maker.reach() : Math.max(playReach(m), m.ring?.from.r ?? 0), ...(m.sized && !m.ring ? { edge: m.area } : {}), ...(maker.on ? { make: maker.seen() } : {}), crates: hasLoot(m) ? m.crates : [], ring: m.ring, zone: m.goal === 'zone' ? m.radius : null, now: s.now(),
     you: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], yaw: motion.yaw,
     mates: p && m.mode === 'teams' ? others.filter((q) => q.team === p.team).map((q) => ({ at: here(q), name: q.name })) : [],
+    pings: pings.map((q) => ({ at: q.at, kind: q.kind })),
     foes: [...foes.filter((f) => now - f.seen < 3000).map((f) => ({ at: f.at, age: now - f.seen })), ...(p && powered(p, 'radar', s.now()) ? others.filter((q) => areEnemies(p, q) && !q.outUntil).map((q) => ({ at: here(q), age: 0 })) : [])],
   };
 }
@@ -400,7 +414,7 @@ function crateNear(s: Session, p: Player): Crate | null {
 function look(id: number) { if (looting === id) return; looting = id; if (id) { openBag(false); openShop(false); trigger = false; } $('loot').hidden = !id; document.body.classList.toggle('looting', !!id); }
 const itemName = (it: BuyId): [string, string] => {
   const [kind, id] = it.split(':'), w = WEAPONS[id as WeaponId];
-  return kind === 'gun' ? [w.name, me()?.guns[w.id] ? `${w.crate} rounds from it` : w.kind] : kind === 'ammo' ? [`${w.crate} rounds`, w.name] : kind === 'armor' ? [ARMOR[id as 'light'].name, `${ARMOR[id as 'light'].amount} armor`] : kind === 'throw' ? [THROWN[id as Kind].short, 'For your belt'] : kind === 'part' ? [PARTS[id as 'rag'].name, 'For a molotov'] : kind === 'power' ? [POWERS[id as 'radar'].name, POWERS[id as 'radar'].blurb] : [BANDAGE.name, 'Stops bleeding'];
+  return kind === 'gun' ? [w.name, me()?.guns[w.id] ? `${w.crate} rounds from it` : w.kind] : kind === 'ammo' ? [`${w.crate} rounds`, w.name] : kind === 'armor' ? [ARMOR[id as 'light'].name, `${ARMOR[id as 'light'].amount} armor`] : kind === 'throw' ? [THROWN[id as Kind].short, 'For your belt'] : kind === 'part' ? [PARTS[id as 'rag'].name, 'For a molotov'] : kind === 'mod' ? [MODS[id as ModId].name, MODS[id as ModId].blurb] : kind === 'power' ? [POWERS[id as 'radar'].name, POWERS[id as 'radar'].blurb] : [BANDAGE.name, 'Stops bleeding'];
 };
 function drawLoot(s: Session, p: Player) {
   const m = s.match, near = crateNear(s, p), b = $('cratebtn');
@@ -521,10 +535,12 @@ function drawFilm(s: Session, p: Player) {
 
 // ---- Shooting --------------------------------------------------------------------------------
 let lastAim: { x: number; y: number }[] = [];
+/** The numbers of the gun in your hands, with what is fitted to it. */
+const gunNow = () => tuned(held, me()?.guns[held]?.on);
 function tryFire() {
   const p = me(), s = session, now = performance.now();
   if (!p || !s || s.match.phase !== 'live' || p.outUntil || shopOpen || page || isLow() || holdingRevive || now < nextShot) return;
-  const w = WEAPONS[held];
+  const w = gunNow();
   if (!w.auto) trigger = false;
   if (reloading || p.busyUntil) return;
   if (mag <= 0) { trigger = false; sound.dryFire(); if ((p.guns[held]?.reserve ?? 0) > 0) reload(); else notice('Out of ammo. Buy more in the shop.', 1500); return; }
@@ -539,7 +555,7 @@ function tryFire() {
     if (i < 4) view.ownTracer(o, metres);
     if (hit && !practice && i < 3 && settings.blood !== 'off') view.mist(o, hit.metres);
   });
-  view.fire(); sound.gunshot(held); sound.shellDrop(held, held === 'sniper' ? 0.57 : held === 'shotgun' ? 0.38 : 0); buzz(Math.min(60, 12 + w.damage * w.pellets * 0.35));
+  view.fire(); sound.gunshot(held, false, 0, 0, p.guns[held]?.on?.includes('quiet')); sound.shellDrop(held, held === 'sniper' ? 0.57 : held === 'shotgun' ? 0.38 : 0); buzz(Math.min(60, 12 + w.damage * w.pellets * 0.35));
   drawAmmo();
 }
 
@@ -564,7 +580,7 @@ function findTarget(o: { x: number; y: number }): Pellet | null {
 
 function reload() {
   const p = me();
-  if (!p || reloading || p.busyUntil || p.outUntil || mag >= WEAPONS[held].mag || !(p.guns[held]?.reserve)) return;
+  if (!p || reloading || p.busyUntil || p.outUntil || mag >= gunNow().mag || !(p.guns[held]?.reserve)) return;
   session!.send({ t: 'reload' });
 }
 // ---- Ducking: getting low takes the edge off a blast ---------------------------------------------
@@ -623,7 +639,7 @@ function openBag(on: boolean) {
 function drawBag() {
   const p = me(); if (!p) return;
   const b = bagParts(p, inHand), making = p.busyUntil > 0 && p.busy === 'make';
-  put($('bagammo'), b.ammo); put($('bagbelt'), b.belt); put($('bagroll'), b.roll); put($('bagmake'), b.make);
+  put($('bagammo'), b.ammo); put($('bagbelt'), b.belt); put($('bagroll'), b.roll); put($('bagmake'), b.make); $('kit').hidden = !b.kit; put($('bagkit'), b.kit);
   const drops = hasLoot(session!.match) ? dropsOf(p) : []; $('bagdrop').hidden = !drops.length; put($('bagdrop').children[1] as HTMLElement, drops.map((it) => `<button data-act="drop:${it}">${itemName(it)[0]}</button>`).join(''));
   put($('bagstate'), `Health ${Math.ceil(p.health)}${p.bleed ? ', bleeding' : ''}`); $('bagstate').classList.toggle('bad', p.bleed > 0);
   $('making').style.transform = `scaleX(${making ? Math.min(1, 1 - (p.busyUntil - session!.now()) / MAKE_MS) : 0})`;
@@ -640,7 +656,7 @@ function make() {
 function loadFrom(id: WeaponId) {
   const p = me(); if (!p?.guns[id] || p.outUntil) return;
   if (id !== held) hold(id);
-  if (p.guns[id]!.mag >= WEAPONS[id].mag) notice('That one is fully loaded'); else session!.send({ t: 'reload' });
+  if (p.guns[id]!.mag >= tuned(id, p.guns[id]!.on).mag) notice('That one is fully loaded'); else session!.send({ t: 'reload' });
   openBag(false);
 }
 /** Takes something off the belt or out of the bag, ready to throw. Tapping it again puts it back. */
@@ -671,6 +687,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && page) { openPage(null); return; }
   if (screenName !== 'play' || e.repeat || page) return;
   const k = e.key.toLowerCase();
+  if (k === 'x') ping();
   if (k === 'g') { if (inHand) cook(); else openBag(true); } else if (k === 'f') grabNext(); else if (k === 't') talk(true); else if (k === 'i') openBag(!bagOpen);
   const go = { w: 0, a: Math.PI / 2, s: Math.PI, d: -Math.PI / 2 }[k]; if (go !== undefined && !motion.live) motion.step(1, go);
   if (k === 'r') reload(); else if (k === 'h') dress(); else if (k === 'e') reviving(!reviveButton.hidden); else if (k === 'c') duck(settings.duck === 'hold' || !wantLow); else if (k === 'b') openShop(!shopOpen); else if (k === 'q') swap(); else if (k === 'escape') { openShop(false); openBag(false); }
@@ -680,7 +697,7 @@ addEventListener('keydown', (e) => {
 const fragButton = $<HTMLButtonElement>('frag');
 let cooking = false;
 /** Keyboard shortcut: the next thing you could throw. */
-function grabNext() { const p = me(), all = (['frag', 'flash', 'fire'] as const).filter((k) => (p?.throws[k] ?? 0) > 0); if (all.length) { const next = all[(all.indexOf(inHand as 'frag') + 1) % all.length]; if (next !== inHand) grab(next); } }
+function grabNext() { const p = me(), all = ([...BELT, 'fire'] as const).filter((k) => (p?.throws[k] ?? 0) > 0); if (all.length) { const next = all[(all.indexOf(inHand as 'frag') + 1) % all.length]; if (next !== inHand) grab(next); } }
 const launchNow = () => Math.min(0.75, motion.pitch + THROW.lift);
 function cook() { const p = me(); if (!p || p.outUntil || !inHand || p.throws[inHand] < 1 || shopOpen || bagOpen || isLow()) return; cooking = true; trigger = false; view.aiming = false; fragButton.classList.add('held'); sound.pinSound(); buzz(25); }
 function letGo(really: boolean) {
@@ -751,6 +768,41 @@ function warn(near: ReturnType<View['runGrenades']>, now: number) {
   if (inside && now > beepAt) { beepAt = now + 90 + near.metres * 55; sound.dangerBeep(); buzz(35); }
 }
 
+// ---- Pointing things out ---------------------------------------------------------------------
+const pings: { from: string; kind: PingKind; at: Vec; until: number; el: HTMLElement }[] = [];
+const canPing = () => { const p = me(), m = session?.match; return !!p && !!m && !p.dead && m.phase === 'live' && (practice || m.mode === 'teams'); };
+let pingAt = 0;
+/** One tap works out what you mean: the enemy under the crosshair, a crate, or the place you are aiming at. */
+function ping() {
+  const s = session, p = me(), now = performance.now(); if (!s || !p || !canPing() || now - pingAt < 700) return;
+  pingAt = now; let kind: PingKind = 'go', off: Vec | null = null;
+  if (practice) { const d = view.droneAt({ x: 0, y: 0 }); if (d) { const v = view.drones.get(d.id)!; if (!view.smoked([v.pos.x, -v.pos.z])) { kind = 'foe'; off = [v.pos.x, -v.pos.z]; } } }
+  else { const mid = camera.toCamera(innerWidth / 2, innerHeight / 2), others = Object.values(s.match.players).filter((q) => q.id !== s.me && q.online); for (const b of camera.bodies()) { if (!zoneAt(b, mid.x, mid.y)) continue; const id = who(b, others); if (id && areEnemies(p, s.match.players[id])) { kind = 'foe'; off = along(bearing(b), farTo(b)); break; } } }
+  if (!off && hasLoot(s.match)) { let best = 0.14; for (const c of s.match.crates) { if (c.emptyAt) continue; const v: Vec = [c.at[0] + zoneSpot[0] - motion.pos[0], c.at[1] + zoneSpot[1] - motion.pos[1]], far = len(v), a = Math.atan2(-v[0], v[1]) - motion.yaw, side = Math.abs(Math.atan2(Math.sin(a), Math.cos(a))); if (far < 60 && side < best && Math.abs(Math.atan2(0.2 - view.tall, far) - motion.pitch) < 0.3) { best = side; kind = 'crate'; off = v; } } }
+  if (!off) {
+    const far = Math.min(25, motion.pitch < -0.02 ? view.tall / Math.tan(-motion.pitch) : 15), way = along(motion.yaw, 1), walls = s.match.useWalls ? shifted(s.match.walls, [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]]) : [];
+    let d = far; while (d > 0.6 && wallBetween(walls, [0, 0], [way[0] * d, way[1] * d])) d -= 0.25;
+    off = [way[0] * d, way[1] * d];
+  }
+  sentWhere = 0; tellWhere(now); s.send({ t: 'ping', kind, off }); buzz(20);
+}
+function heardPing(e: Extract<GameEvent, { t: 'ping' }>) {
+  const s = session!, v = e.rel[s.me]; if (!v) return;
+  const old = pings.findIndex((q) => q.from === e.from && q.kind === e.kind); if (old >= 0) pings.splice(old, 1)[0].el.remove();
+  const el = document.createElement('i'); el.innerHTML = `<svg viewBox="0 0 24 24"><path d="${PING[e.kind].path}" fill="${PING[e.kind].tint}"/></svg><span></span><small></small>`; $('pings').append(el);
+  el.children[1].textContent = e.from === s.me ? PING[e.kind].says : `${nameOf(e.from)}: ${PING[e.kind].says.toLowerCase()}`;
+  pings.push({ from: e.from, kind: e.kind, at: [v[0] + motion.pos[0] - zoneSpot[0], v[1] + motion.pos[1] - zoneSpot[1]], until: performance.now() + (e.kind === 'foe' ? 5000 : 12000), el }); sound.pingSound(e.kind); if (e.from !== s.me) buzz(e.kind === 'foe' ? [40, 40, 40] : 30);
+}
+/** Keeps the markers over the real places, or at the edge of the screen when they are out of view. */
+function drawPings(now: number) {
+  for (let i = pings.length - 1; i >= 0; i--) {
+    const q = pings[i]; if (now > q.until || (q.kind === 'crate' && !session!.match.crates.some((c) => !c.emptyAt && len([c.at[0] - q.at[0], c.at[1] - q.at[1]]) < 4))) { q.el.remove(); pings.splice(i, 1); continue; }
+    const v: Vec = [q.at[0] + zoneSpot[0] - motion.pos[0], q.at[1] + zoneSpot[1] - motion.pos[1]], far = len(v), p = view.screenOf(view.place(v[0], v[1], (q.kind === 'foe' ? 1.5 : 0.35) - view.tall)), w = innerWidth, h = innerHeight, rim = w > h ? 232 : 52; // clear of the buttons
+    const x = p.ahead ? Math.min(w - rim, Math.max(rim, p.x)) : p.x > w / 2 ? w - rim : rim, y = p.ahead ? Math.min(h * 0.62, Math.max(h * 0.24, p.y)) : h * 0.42;
+    q.el.style.transform = `translate(${x}px,${y}px) translate(-50%,-34px)`; q.el.style.opacity = String(Math.min(1, (q.until - now) / 600)); const says = `${Math.max(1, Math.round(far))} m`; if (q.el.children[2].textContent !== says) q.el.children[2].textContent = says;
+  }
+}
+
 const owned = () => WEAPON_ORDER.filter((w) => me()?.guns[w]);
 const swap = () => { const o = owned(); hold(o[(o.indexOf(held) + 1) % o.length]); };
 
@@ -793,10 +845,12 @@ function onEvent(e: GameEvent) {
     if (e.cause === 'ring') feed(`${nameOf(e.to)} stayed outside the circle`);
     else if (e.cause) feed(`${nameOf(e.to)} bled out`);
     else if (e.out) feed(e.from === e.to ? `${nameOf(e.to)} got caught in ${e.to === mine ? 'your' : 'their'} own ${e.weapon === 'fire' ? 'fire' : 'grenade'}` : `${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}${e.weapon === 'frag' ? ' with a grenade' : e.weapon === 'fire' ? ' with fire' : ''}`);
-  } else if (e.t === 'shot') { if (e.from !== mine) { const at = e.rel?.[mine]; sound.gunshot(e.weapon, true, at ? len(at) : 25, at ? sideOf(at) : 0); incoming(e); if (at) { foes.push({ at: [at[0] + motion.pos[0] - zoneSpot[0], at[1] + motion.pos[1] - zoneSpot[1]], seen: performance.now() }); if (foes.length > 20) foes.shift(); } } }
+  } else if (e.t === 'shot') { if (e.from !== mine) { const at = e.rel?.[mine]; sound.gunshot(e.weapon, true, at ? len(at) : 25, at ? sideOf(at) : 0, e.quiet); incoming(e); if (at && !e.quiet) { foes.push({ at: [at[0] + motion.pos[0] - zoneSpot[0], at[1] + motion.pos[1] - zoneSpot[1]], seen: performance.now() }); if (foes.length > 20) foes.shift(); } } }
   else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.path, motion.pos); if (e.from !== mine) sound.pinSound(0.25); }
   else if (e.t === 'flashed') { if (e.to === mine) blinded(e.power); else { if (e.from === mine) feed(`You blinded ${nameOf(e.to)}`); const d = drones.get(e.to); if (d && practice) d.shootAt = Math.max(d.shootAt, session!.now() + 5000 * e.power); } }
-  else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n), side = flashAt ? sideOf(flashAt) : 0; if (e.kind === 'flash') sound.flashSound(d ?? 40, 0, side); else if (e.kind === 'fire') sound.fireSound(d ?? 40, side); else { sound.explosion(d ?? 40, side); if (d !== null && d < 12 && !me()?.outUntil) { const power = (1 - d / 12) * (isLow() ? 0.5 : 1); sound.deafen(power); view.rattled = Math.min(1.2, view.rattled + power); if (isLow()) view.shake *= 0.5; } } if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
+  else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n), side = flashAt ? sideOf(flashAt) : 0; if (e.kind === 'flash') sound.flashSound(d ?? 40, 0, side); else if (e.kind === 'fire') sound.fireSound(d ?? 40, side); else if (e.kind === 'smoke') { sound.smokeSound(d ?? 40, side); return; } else { sound.explosion(d ?? 40, side); if (d !== null && d < 12 && !me()?.outUntil) { const power = (1 - d / 12) * (isLow() ? 0.5 : 1); sound.deafen(power); view.rattled = Math.min(1.2, view.rattled + power); if (isLow()) view.shake *= 0.5; } } if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
+  else if (e.t === 'ping') heardPing(e);
+  else if (e.t === 'fitted') { if (e.id === mine) { sound.switchSound(); buzz(20); notice(`${MODS[e.mod].name} ${e.on ? 'fitted' : 'taken off'}`); if (bagOpen) drawBag(); } }
   else if (e.t === 'bought' && e.id === mine) { sound.chime(true); buzz(20); }
   else if (e.t === 'refused' && e.id === mine) { sound.chime(false); toast(e.why); }
   else if (e.t === 'back' && e.id === mine) { heal(); notice(`Back in. ${e.left > 1 ? `${e.left} lives left` : e.left ? '1 life left' : 'This is your last life'}`, 2600); }
@@ -824,7 +878,7 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'drop') { sound.planeSound(); notice('Supplies are coming down. Check your map', 3200); buzz([30, 60, 30]); }
   else if (e.t === 'ring') { sound.dangerBeep(); notice(e.what === 'soon' ? 'The circle closes in 10 seconds' : 'The circle is closing', 2600); }
   else if (e.t === 'start') { placed = ''; look(0); foes.length = 0; film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
-  else if (e.t === 'over') { saveRecord(true); sound.chime(true); buzz(400); }
+  else if (e.t === 'over') { saveRecord(true); if (settings.music) endTune(didWin(session!)); else sound.chime(true); buzz(400); }
 }
 
 // ---- Drawing the screens ---------------------------------------------------------------------
@@ -863,6 +917,10 @@ function lobby(s: Session) {
     <div class="actions">${s.host ? `<button class="big" data-act="start" ${why ? 'disabled' : ''}>${why || 'Start match'}</button>` : '<p>The host starts the match.</p>'}<button class="quiet" data-act="page:settings">Settings</button><button class="quiet" data-act="leave">Leave</button></div>`);
 }
 
+function didWin(s: Session) {
+  const my = me(), [a, b] = teamScores(s.match); if (!my) return false;
+  if (practice) return !my.dead; return s.match.mode === 'teams' ? (my.team === 1 ? a > b : b > a) : ranking(s.match)[0]?.id === s.me;
+}
 function results(s: Session) {
   const list = ranking(s.match), teams = s.match.mode === 'teams', [a, b] = teamScores(s.match), my = me();
   const title = practice ? (my?.dead ? 'Out of lives' : list.every((p) => p.id === s.me || p.dead) ? (s.match.goal === 'last' ? 'Last one standing' : 'All drones destroyed') : s.match.goal === 'zone' && a >= zoneTarget(s.match) ? 'You held the zone' : 'Practice over') : teams ? (a === b ? 'Tie game' : `${a > b ? 'Orange' : 'Blue'} team wins`) : list[0]?.id === s.me ? 'You win' : `${esc(list[0]?.name ?? '')} wins`;
@@ -876,7 +934,7 @@ function results(s: Session) {
 function drawAmmo() {
   const p = me(); if (!p) return;
   $('mag').textContent = String(mag); $('reserve').textContent = `/ ${p.guns[held]?.reserve ?? 0}`;
-  $('reload').classList.toggle('low', mag <= WEAPONS[held].mag * 0.25);
+  $('reload').classList.toggle('low', mag <= gunNow().mag * 0.25);
 }
 function bar(sel: string, v: number, max: number) {
   const el = document.querySelector<HTMLElement>(sel)!;
@@ -891,7 +949,7 @@ function hud(s: Session) {
   if (!busyNow && reloading) { view.stopReload(); magHoldUntil = 0; }
   reloading = busyNow;
   if (performance.now() > magHoldUntil && p.held === held) mag = p.guns[held]!.mag;
-  drawAmmo();
+  drawAmmo(); view.setKit(held, p.guns[held]?.on ?? []);
   $('reload').classList.toggle('busy', reloading);
   $('reload').lastElementChild!.textContent = reloading ? 'Reloading' : 'Reload';
   const bleeding = p.bleed > 0 && !p.outUntil, low = bar('.bar.health', Math.ceil(p.health), RULES.health).classList;
@@ -912,7 +970,7 @@ function hud(s: Session) {
   else put($('scoreline'), `Score ${p.score}<br>Tags ${p.tags}`);
   const level = levelOf(p.score), next = LEVELS[level];
   put($('standing'), `Level ${level}${next ? ` <small>${next - p.score} to go</small>` : ''}<br>${s.match.goal === 'last' ? `${Object.values(s.match.players).filter((q) => !q.dead).length} left` : p.outs >= RULES.lives ? 'Last life' : `Lives ${RULES.lives - p.outs}`}`);
-  $('shopbtn').hidden = s.match.goal === 'last'; $('radio').hidden = !canTalk(); if (radio.state !== 'off' && !canTalk()) talk(false);
+  $('shopbtn').hidden = s.match.goal === 'last'; $('pingbtn').hidden = !canPing(); $('radio').hidden = !canTalk(); if (radio.state !== 'off' && !canTalk()) talk(false);
   if (shopOpen) drawShop();
 }
 
@@ -928,7 +986,8 @@ function drawShop() {
     <h3>Ammo</h3><div class="goods">${owned().map((w) => item(`ammo:${w}`, `${WEAPONS[w].name}, ${WEAPONS[w].crate} rounds`, `${kg(weightOf(`ammo:${w}`, p))}. You have ${p.guns[w]!.mag + p.guns[w]!.reserve} rounds.`)).join('')}</div>
     <h3>Gear</h3><div class="goods">${item('bandage', BANDAGE.name, `Stops bleeding. Does not restore health. ${kg(BANDAGE.kg)}. You have ${p.bandages} of ${BANDAGE.max}.`)}${item('rig', (rig ?? PACKS[PACKS.length - 1]).name, rig ? `Carry ${rig.kg} kg more` : 'You have the biggest pack')}${item('armor:light', ARMOR.light.name, `${ARMOR.light.amount} armor for chest and gut, ${kg(3)}`)}${item('armor:heavy', ARMOR.heavy.name, `${ARMOR.heavy.amount} armor for chest and gut, ${kg(6)}`)}</div>
     <h3>Weapons</h3><div class="goods">${WEAPON_ORDER.filter((w) => w !== 'pistol').map((w) => { const g = WEAPONS[w], info = `${g.kind}. Damage ${g.damage}${g.pellets > 1 ? ` x ${g.pellets}` : ''}, best within ${g.range} m.`; return p.guns[w] ? `<div class="item"><div><strong>${g.name}</strong><small>${info} ${kg(g.kg)} empty.</small></div><button class="quiet" data-act="sell:${w}">Sell for ${Math.floor(g.price / 2)}</button></div>` : item(`gun:${w}`, g.name, `${info} ${kg(weightOf(`gun:${w}`, p))} with ${g.mag + g.reserve} rounds. ${level < g.level ? `Costs ${g.price}.` : ''}`); }).join('')}</div>
-    <h3>Belt</h3><div class="goods">${(['frag', 'flash'] as const).map((k) => item(`throw:${k}`, THROWN[k].name, `${THROWN[k].blurb} Reaches ${THROWN[k].radius} m, you included. ${kg(THROWN[k].kg)}. Your belt has ${onBelt(p)} of ${THROW.belt}.`)).join('')}</div>
+    <h3>Attachments</h3><p class="note">Goes on the gun in your hands if it fits, or into your bag.</p><div class="goods">${MOD_ORDER.filter((x) => owned().some((w) => fitsOn(x, w))).map((x) => item(`mod:${x}`, MODS[x].name, `${MODS[x].blurb}. ${kg(MODS[x].kg)}. Fits your ${owned().filter((w) => fitsOn(x, w)).map((w) => WEAPONS[w].name).join(', ')}.`)).join('')}</div>
+    <h3>Belt</h3><div class="goods">${BELT.map((k) => item(`throw:${k}`, THROWN[k].name, `${THROWN[k].blurb}${k === 'smoke' ? '' : ` Reaches ${THROWN[k].radius} m, you included.`} ${kg(THROWN[k].kg)}. Your belt has ${onBelt(p)} of ${THROW.belt}.`)).join('')}</div>
     <h3>Molotov supplies</h3><p class="note">${THROWN.fire.blurb} Make one in your bag from one of each.</p><div class="goods">${PART_ORDER.map((k) => item(`part:${k}`, PARTS[k].name, `${kg(PARTS[k].kg)}. You have ${p.parts[k]} of ${PARTS[k].max}.`)).join('')}</div>
     <h3>Power-ups</h3><div class="goods">${POWER_ORDER.filter((id) => !(practice && id === 'radar')).map((id) => item(`power:${id}`, POWERS[id].name, `${POWERS[id].blurb} for ${POWERS[id].ms / 1000} seconds`)).join('')}</div>
     <div class="actions"><button class="quiet" data-act="page:settings">Settings</button><button class="quiet" data-act="leave">Leave the match</button></div>`);
@@ -970,6 +1029,7 @@ document.addEventListener('click', (e) => {
   if (a === 'page') openPage(arg as PageId);
   if (a === 'pageclose') openPage(null);
   if (a === 'gun') showcase(Number(arg));
+  if (a === 'hear') { sound.unlockAudio(); hearing = hearing === arg ? null : (arg as Tune); score(); document.querySelectorAll<HTMLElement>('[data-act^="hear:"]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.act === `hear:${hearing}`))); }
   if (a === 'set') { const [k, v] = arg.split(':'); set(k, v); applySettings(); put($('pagebody'), PAGES.settings.html()); document.querySelector<HTMLElement>(`[data-act="set:${k}:${v}"]`)?.focus({ preventScroll: true }); buzz(15); }
   if (a === 'forget') { if (b.dataset.sure) { clearRecord(); put($('pagebody'), PAGES.record.html()); toast('Record cleared'); } else { b.dataset.sure = '1'; b.textContent = 'Tap again to clear it for good'; } }
   if (a === 'board') void openBoard((arg || 'tags') as board.Goal);
@@ -1018,6 +1078,8 @@ document.addEventListener('click', (e) => {
   if (a === 'buy') s.send({ t: 'buy', item: arg as BuyId });
   if (a === 'sell') s.send({ t: 'sell', weapon: arg as WeaponId });
   if (a === 'bag') openBag(!bagOpen);
+  if (a === 'ping') ping();
+  if (a === 'fit' || a === 'unfit') s.send({ t: a, mod: arg as ModId });
   if (a === 'dress') dress();
   if (a === 'make') make();
   if (a === 'grab') grab(arg as Kind);
@@ -1045,7 +1107,8 @@ function frame() {
   if (view.onHome) frost.frame(now);
   const c = view.crouch; camera.video.style.transform = camera.zoom > 1.001 || c > 0.01 ? `translateY(${-c * 7}%) scale(${camera.zoom * (1 + c * 0.16)})` : '';
   if (scan) runScan(now);
-  if (now - slow > 80) { slow = now; if (screenName === 'play' && s) everySoOften(s); else { drawMarks(!!scan); if (screenName === 'setup' && s) drawSetup(s); if (mapOpen && s) { if (maker.on) full($<HTMLCanvasElement>('bigmap'), seenNow(s)); else if (screenName === 'lobby') drawMap(s); } } }
+  if (screenName === 'play' && s) { drawPings(now); $('haze').style.opacity = String(view.haze() * (me() && powered(me()!, 'radar', s.now()) ? 0.25 : 0.93)); }
+  if (now - slow > 80) { slow = now; score(); if (screenName === 'play' && s) everySoOften(s); else { drawMarks(!!scan); if (screenName === 'setup' && s) drawSetup(s); if (mapOpen && s) { if (maker.on) full($<HTMLCanvasElement>('bigmap'), seenNow(s)); else if (screenName === 'lobby') drawMap(s); } } }
 }
 let beatAt = 0, winded = 0;
 let was: { pos: [number, number]; at: number } = { pos: [0, 0], at: 0 }, speed = 0;
@@ -1080,7 +1143,8 @@ function everySoOften(s: Session) {
   c.style.setProperty('--gap', `${Math.max(4, Math.min(90, camera.screenFocal * (view.spreadOf(held) + Math.abs(view.kick))))}px`);
   c.style.display = view.scoped ? 'none' : ''; c.classList.toggle('ads', view.aiming);
   const mid = camera.toCamera(innerWidth / 2, innerHeight / 2);
-  c.classList.toggle('on', practice ? !!view.droneAt({ x: 0, y: 0 }) : camera.bodies().some((b) => zoneAt(b, mid.x, mid.y)));
+  const clear = (at: Vec) => powered(p, 'radar', s.now()) || !view.smoked(at), aimedAt = practice ? view.droneAt({ x: 0, y: 0 }) : null; // smoke hides them, but rounds still go through
+  c.classList.toggle('on', practice ? !!aimedAt && clear([aimedAt.point.x, -aimedAt.point.z]) : camera.bodies().some((b) => zoneAt(b, mid.x, mid.y) && clear(along(bearing(b), farTo(b)))));
   drawMarks(!practice && powered(p, 'radar', s.now()));
   // Point to the nearest drone when none is in view.
   let near: { x: number; y: number; ahead: boolean } | null = null, best = 1e9;
@@ -1117,5 +1181,5 @@ applySettings();
 showcase(0);
 show('home');
 view.run(frame);
-if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, ground, maker, radio, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { playing, ping, pings, camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, ground, maker, radio, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');

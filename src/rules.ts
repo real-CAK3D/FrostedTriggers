@@ -1,15 +1,15 @@
 // The referee. Only the host's phone runs this; everyone else sends requests and draws the result.
 // No browser code in here, so it can be tested on its own.
 import {
-  ARMOR, ARMOR_KG, ArmorId, damageAt, DUCK, LEVELS, BANDAGE, MAKE_MS, PACKS, PART_ORDER, type PartId, PARTS, PowerId, POWERS, FAIR, REVIVE, RULES, WeaponId, WEAPONS, Zone, ZONE, ZONE_ORDER, ZONES,
+  fitsOn, MODS, type ModId, SPARE_MODS, tuned, ARMOR, ARMOR_KG, ArmorId, damageAt, DUCK, LEVELS, BANDAGE, MAKE_MS, PACKS, PART_ORDER, type PartId, PARTS, PowerId, POWERS, FAIR, REVIVE, RULES, WeaponId, WEAPONS, Zone, ZONE, ZONE_ORDER, ZONES,
 } from './catalog';
-import { KINDS, THROW, THROWN, type Kind, type Cover, type Vec, type Wall, type Where, wallBetween } from './field';
+import { BELT, KINDS, THROW, THROWN, type Kind, type Cover, type Vec, type Wall, type Where, wallBetween } from './field';
 import type { Flight } from './flight';
 import type { Land } from './land';
 import { contents, type Placed } from './plan';
 import { fill, LOOT, newRing, placeCrate, reachOf, runRing, STAGES, type Crate, type Ring, type Rounds } from './loot';
 
-export interface Ammo { mag: number; reserve: number }
+export type Ammo = Rounds;
 export interface Player {
   id: string;
   name: string;
@@ -32,6 +32,7 @@ export interface Player {
   outUntil: number; // 0 = in play
   safeUntil: number;
   powers: Partial<Record<PowerId, number>>;
+  mods: ModId[]; // attachments in the bag, not on a gun
   throws: Record<Kind, number>;
   nextThrowAt: number;
   dead: boolean; // out of lives
@@ -125,13 +126,19 @@ export type Action =
   | { t: 'open'; crate: number }
   | { t: 'take'; crate: number; item: BuyId; leave?: BuyId } // leave: what you put down in its place
   | { t: 'drop'; item: BuyId; yaw?: number; at?: Vec } // at: practice only, where nobody is lined up
+  | { t: 'fit'; mod: ModId } // onto the gun in your hands
+  | { t: 'unfit'; mod: ModId } // off it, into the bag
+  | { t: 'ping'; kind: PingKind; off: Vec } // off: metres from whoever points it out. The host's Field works out where that is for everybody
   | { t: 'duck'; on: boolean }
   | { t: 'sell'; weapon: WeaponId }
   | { t: 'hold'; weapon: WeaponId }
   | { t: 'buy'; item: BuyId };
-export type BuyId = `gun:${WeaponId}` | `ammo:${WeaponId}` | `armor:${ArmorId}` | `power:${PowerId}` | 'bandage' | 'rig' | `throw:${Kind}` | `part:${PartId}`;
+export type BuyId = `gun:${WeaponId}` | `ammo:${WeaponId}` | `armor:${ArmorId}` | `power:${PowerId}` | 'bandage' | 'rig' | `mod:${ModId}` | `throw:${Kind}` | `part:${PartId}`;
 
+export type PingKind = 'go' | 'foe' | 'crate';
 export type GameEvent =
+  | { t: 'ping'; from: string; kind: PingKind; rel: Record<string, Vec> }
+  | { t: 'fitted'; id: string; mod: ModId; on: boolean }
   | { t: 'hit'; from: string; to: string; damage: number; zone: Zone; armor: boolean; out: boolean; weapon: WeaponId | Kind; points: number; streak: number; cause?: 'bleed' | 'ring'; ducked?: boolean }
   | { t: 'level'; id: string; level: number }
   | { t: 'dressed'; id: string }
@@ -143,7 +150,7 @@ export type GameEvent =
   | { t: 'made'; id: string }
   | { t: 'found'; id: string; rounds: number }
   // yaw and pitch: which way it went. rel: where the shooter is, seen from each player.
-  | { t: 'shot'; from: string; weapon: WeaponId; yaw?: number; pitch?: number; hit?: string[]; rel?: Record<string, Vec> }
+  | { t: 'shot'; from: string; weapon: WeaponId; quiet?: boolean; yaw?: number; pitch?: number; hit?: string[]; rel?: Record<string, Vec> }
   | { t: 'grenade'; n: number; kind: Kind; from: string; path: Flight; rel: Record<string, Vec> }
   | { t: 'boom'; n: number; kind: Kind }
   | { t: 'flashed'; from: string; to: string; power: number }
@@ -166,7 +173,7 @@ const starterGuns = (): Player['guns'] => ({ pistol: { mag: WEAPONS.pistol.mag, 
 function freshStats() {
   return {
     health: RULES.health, armor: 0, points: RULES.startPoints, score: 0, tags: 0, outs: 0, shots: 0, hits: 0,
-    headshots: 0, guns: starterGuns(), held: 'pistol' as WeaponId, nextShotAt: 0, reloadUntil: 0, outUntil: 0,
+    headshots: 0, mods: [] as ModId[], guns: starterGuns(), held: 'pistol' as WeaponId, nextShotAt: 0, reloadUntil: 0, outUntil: 0,
     safeUntil: 0, dead: false, bleed: 0, bledAt: 0, bledBy: '', hurtArm: false, hurtLeg: false, bandages: RULES.startBandages, parts: Object.fromEntries(PART_ORDER.map((k) => [k, PARTS[k].start])) as Record<PartId, number>, busy: 'dress' as Player['busy'], busyUntil: 0, downAt: 0, upAt: 0, helpUntil: 0, fair: false, helping: '', helpAt: 0, zoneMs: 0, watching: '', downWalk: -1, warned: false, pulls: 0, fellAt: 0, rig: 0,
     ringAt: 0, streak: 0, bestStreak: 0, longest: 0, zones: Object.fromEntries(ZONE_ORDER.map((z) => [z, 0])) as Record<Zone, number>, dryAt: 0, powers: {}, throws: Object.fromEntries(KINDS.map((k) => [k, THROWN[k].start])) as Record<Kind, number>, nextThrowAt: 0,
   };
@@ -260,13 +267,14 @@ export function loadOf(p: Player): number {
   let kg = p.armor * ARMOR_KG + p.bandages * BANDAGE.kg;
   for (const id of Object.keys(p.guns) as WeaponId[]) kg += WEAPONS[id].kg + (p.guns[id]!.mag + p.guns[id]!.reserve) * WEAPONS[id].roundKg;
   for (const k of KINDS) kg += p.throws[k] * THROWN[k].kg;
+  for (const m of [...p.mods, ...Object.values(p.guns).flatMap((g) => g.on ?? [])]) kg += MODS[m].kg;
   for (const k of PART_ORDER) kg += p.parts[k] * PARTS[k].kg;
   return kg;
 }
 export const carryLimit = (p: Player) => RULES.carryKg + (levelOf(p.score) - 1) * RULES.levelKg + PACKS.slice(0, p.rig).reduce((n, k) => n + k.kg, 0);
 /** 0 until the load passes 70% of the limit, then up to 1. */
 export const burden = (p: Player) => Math.max(0, Math.min(1, (loadOf(p) / carryLimit(p) - 0.7) / 0.3));
-export const reloadTime = (p: Player, now: number) => WEAPONS[p.held].reloadMs * (powered(p, 'rapid', now) ? 0.5 : 1) * (p.hurtArm ? 1.3 : 1) * (1 + burden(p) * 0.2);
+export const reloadTime = (p: Player, now: number) => tuned(p.held, p.guns[p.held]?.on).reloadMs * (powered(p, 'rapid', now) ? 0.5 : 1) * (p.hurtArm ? 1.3 : 1) * (1 + burden(p) * 0.2);
 /** Pays a player, and says so when it lifts them a level. */
 function pay(p: Player, points: number, events: GameEvent[]) {
   const was = levelOf(p.score);
@@ -278,7 +286,7 @@ export const areEnemies = (a: Player, b: Player) => a.id !== b.id && (a.team ===
 
 /** Leaving a round in the chamber while swapping magazines gives one extra. Realistic rules drop what was left in the old one. */
 function reloaded(p: Player, real: boolean) {
-  const w = WEAPONS[p.held], gun = p.guns[p.held]!, chamber = w.chamber && gun.mag > 0 ? 1 : 0, kept = real && p.held !== 'shotgun' ? chamber : gun.mag;
+  const gun = p.guns[p.held]!, w = tuned(p.held, gun.on), chamber = w.chamber && gun.mag > 0 ? 1 : 0, kept = real && p.held !== 'shotgun' ? chamber : gun.mag;
   const take = Math.min(w.mag + chamber - kept, gun.reserve);
   return { mag: kept + take, reserve: gun.reserve - take };
 }
@@ -411,8 +419,8 @@ function loseLife(m: Match, p: Player, now: number) {
   // Out for good in last one standing: whatever they carried stays where they fell.
   const at = m.spots[p.id]; if (!p.dead || m.goal !== 'last' || !at) return;
   const items: BuyId[] = (Object.keys(p.guns) as WeaponId[]).filter((g) => g !== 'pistol').flatMap((g): BuyId[] => [`gun:${g}`, `ammo:${g}`]);
-  items.push('ammo:pistol'); if (p.bandages) items.push('bandage'); for (const k of ['frag', 'flash'] as const) if (p.throws[k]) items.push(`throw:${k}`);
-  m.crates.push({ id: ++m.crateNo, at: [at[0], at[1]], drop: false, items: items.slice(0, 6), openAt: now, by: p.id, landAt: 0, emptyAt: 0 });
+  items.push('ammo:pistol'); if (p.bandages) items.push('bandage'); for (const k of BELT) if (p.throws[k]) items.push(`throw:${k}`); for (const x of new Set([...p.mods, ...Object.values(p.guns).flatMap((g) => g.on ?? [])])) items.push(`mod:${x}`);
+  m.crates.push({ id: ++m.crateNo, at: [at[0], at[1]], drop: false, items: items.slice(0, 9), openAt: now, by: p.id, landAt: 0, emptyAt: 0 });
 }
 
 export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
@@ -429,6 +437,7 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
   if (a.t === 'buy') return buy(p, a.item, now, refuse);
   if (a.t === 'sell') {
     if (a.weapon === 'pistol' || !p.guns[a.weapon]) return [];
+    for (const x of p.guns[a.weapon]!.on ?? []) stow(p, x);
     delete p.guns[a.weapon];
     p.points += Math.floor(WEAPONS[a.weapon].price / 2);
     if (p.held === a.weapon) { p.held = 'pistol'; p.reloadUntil = 0; }
@@ -489,6 +498,16 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
     }
     into(c, a.item, putDown(p, a.item)); return [{ t: 'dropped', id, crate: c.id, item: a.item }];
   }
+  if (a.t === 'fit') {
+    if (!Array.isArray(p.mods) || !p.mods.includes(a.mod) || p.reloadUntil) return [];
+    if (!fitsOn(a.mod, p.held)) return refuse(`${MODS[a.mod].name} does not fit the ${WEAPONS[p.held].name}`);
+    p.mods.splice(p.mods.indexOf(a.mod), 1); fit(p, p.held, a.mod); return [{ t: 'fitted', id, mod: a.mod, on: true }];
+  }
+  if (a.t === 'unfit') {
+    const g = p.guns[p.held]!; if (!g.on?.includes(a.mod) || p.reloadUntil) return [];
+    if (p.mods.length >= SPARE_MODS) return refuse('No room in your bag for it');
+    unfit(p, p.held, a.mod); p.mods.push(a.mod); return [{ t: 'fitted', id, mod: a.mod, on: false }];
+  }
   if (a.t === 'make') {
     if (busy) return [];
     if (!canMake(p)) return refuse(p.throws.fire >= THROW.made ? 'You have enough molotovs' : 'You need a bottle, a rag and lighter fluid');
@@ -514,8 +533,7 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
 }
 
 function fire(m: Match, p: Player, a: Extract<Action, { t: 'fire' }>, now: number): GameEvent[] {
-  const w = WEAPONS[p.held];
-  const gun = p.guns[p.held]!;
+  const gun = p.guns[p.held]!, w = tuned(p.held, gun.on);
   const gap = 60000 / w.rpm;
   // Messages bunch up on the network, so allow a small burst but keep the average rate honest.
   if (a.weapon !== p.held || p.reloadUntil || p.busyUntil || p.downAt || gun.mag <= 0 || now < p.nextShotAt - Math.max(120, gap * 1.5)) return [];
@@ -523,7 +541,7 @@ function fire(m: Match, p: Player, a: Extract<Action, { t: 'fire' }>, now: numbe
   gun.mag--;
   p.shots++;
   p.safeUntil = 0; // shooting ends your own spawn protection
-  const events: GameEvent[] = [{ t: 'shot', from: p.id, weapon: p.held }];
+  const events: GameEvent[] = [{ t: 'shot', from: p.id, weapon: p.held, ...(gun.on?.includes('quiet') ? { quiet: true } : {}) }];
 
   const pellets = Array.isArray(a.pellets) ? a.pellets.slice(0, w.pellets) : [];
   const byTarget = new Map<string, { raw: number; zone: Zone; metres: number }>();
@@ -550,7 +568,20 @@ function fire(m: Match, p: Player, a: Extract<Action, { t: 'fire' }>, now: numbe
 }
 
 export const canMake = (p: Player) => p.throws.fire < THROW.made && PART_ORDER.every((k) => p.parts[k] > 0);
-export const onBelt = (p: Player) => p.throws.frag + p.throws.flash;
+export const onBelt = (p: Player) => BELT.reduce((n, k) => n + p.throws[k], 0);
+/** Takes an attachment off. Rounds a smaller magazine can't hold go back in the pouch. */
+function unfit(p: Player, w: WeaponId, x: ModId) {
+  const g = p.guns[w]!; g.on = g.on!.filter((y) => y !== x);
+  const most = tuned(w, g.on).mag + (WEAPONS[w].chamber ? 1 : 0); if (g.mag > most) { g.reserve += g.mag - most; g.mag = most; }
+}
+/** Puts one on. Whatever was in that place goes in the bag; the one coming out of it always leaves room. */
+function fit(p: Player, w: WeaponId, x: ModId) {
+  const g = p.guns[w]!, old = g.on?.find((y) => MODS[y].place === MODS[x].place);
+  if (old) { unfit(p, w, old); stow(p, old); } g.on = [...(g.on ?? []), x];
+}
+const stow = (p: Player, x: ModId) => { if (p.mods.length < SPARE_MODS && !p.mods.includes(x)) p.mods.push(x); };
+/** Could it go straight on the gun in your hands? */
+const readyFor = (p: Player, x: ModId) => fitsOn(x, p.held) && !p.reloadUntil && !p.guns[p.held]!.on?.some((y) => MODS[y].place === MODS[x].place);
 
 /** Takes one grenade from the player if they may throw right now. */
 export function useThrow(m: Match, id: string, kind: Kind, now: number): boolean {
@@ -567,7 +598,7 @@ export function useThrow(m: Match, id: string, kind: Kind, now: number): boolean
 /** A grenade goes off, or a fire burns. It reaches enemies and whoever threw it. */
 export function blast(m: Match, from: string, kind: Kind, near: { id: string; metres: number; covered?: Cover }[], now: number): GameEvent[] {
   const p = m.players[from], k = THROWN[kind];
-  if (!p || m.phase !== 'live') return [];
+  if (!p || m.phase !== 'live' || kind === 'smoke') return []; // smoke hurts nobody
   const events: GameEvent[] = [];
   for (const { id, metres, covered } of near) {
     const target = m.players[id];
@@ -619,6 +650,7 @@ export function priceOf(item: BuyId, p?: Player): number {
   if (kind === 'power') return POWERS[id as PowerId]?.price ?? Infinity;
   if (kind === 'throw') return (id !== 'fire' && THROWN[id as Kind]?.price) || Infinity; // molotovs are made, not sold
   if (kind === 'part') return PARTS[id as PartId]?.price ?? Infinity;
+  if (kind === 'mod') return MODS[id as ModId]?.price ?? Infinity;
   return item === 'bandage' ? BANDAGE.price : Infinity;
 }
 
@@ -630,6 +662,7 @@ export function weightOf(item: BuyId, p: Player): number {
   if (kind === 'armor') return (ARMOR[id as ArmorId].amount - p.armor) * ARMOR_KG;
   if (kind === 'throw') return THROWN[id as Kind].kg;
   if (kind === 'part') return PARTS[id as PartId].kg;
+  if (kind === 'mod') return MODS[id as ModId].kg;
   return item === 'bandage' ? BANDAGE.kg : 0;
 }
 
@@ -647,6 +680,7 @@ export function cantBuy(p: Player, item: BuyId, now: number): string | null {
   if (kind === 'power' && powered(p, id as PowerId, now)) return 'Active';
   if (item === 'bandage' && p.bandages >= BANDAGE.max) return 'Full';
   if (kind === 'throw' && onBelt(p) >= THROW.belt) return 'Belt full';
+  if (kind === 'mod') { const no = noMod(p, id as ModId); if (no) return no; }
   if (kind === 'part' && p.parts[id as PartId] >= PARTS[id as PartId].max) return 'Full';
   const over = loadOf(p) + weightOf(item, p) - carryLimit(p);
   if (over > 0.001 && weightOf(item, p) > 0) return `${Math.max(0.1, over).toFixed(1)} kg over`;
@@ -654,28 +688,30 @@ export function cantBuy(p: Player, item: BuyId, now: number): string | null {
   return null;
 }
 
+const noMod = (p: Player, x: ModId) => (p.mods.includes(x) ? 'In your bag already' : p.mods.length >= SPARE_MODS && !readyFor(p, x) ? 'No room in your bag' : null);
 /** Why this player can't pick this up, or null. Found things need no level and no points, but they still weigh something. */
-const LEAVES = ['frag', 'flash', 'fire'] as const;
-export const canDrop = (p: Player, item: BuyId) => { const [kind, id] = String(item).split(':'); return kind === 'gun' ? id !== 'pistol' && Object.hasOwn(p.guns, id) && !!p.guns[id as WeaponId] : kind === 'throw' ? LEAVES.includes(id as 'frag') && p.throws[id as Kind] > 0 : item === 'bandage' && p.bandages > 0; };
+const LEAVES = [...BELT, 'fire'] as const;
+export const canDrop = (p: Player, item: BuyId) => { const [kind, id] = String(item).split(':'); return kind === 'gun' ? id !== 'pistol' && Object.hasOwn(p.guns, id) && !!p.guns[id as WeaponId] : kind === 'throw' ? LEAVES.includes(id as 'frag') && p.throws[id as Kind] > 0 : kind === 'mod' ? p.mods.includes(id as ModId) : item === 'bandage' && p.bandages > 0; };
 /** Everything this player could put down for somebody else. The pistol stays with you. */
-export const dropsOf = (p: Player): BuyId[] => [...(Object.keys(p.guns) as WeaponId[]).map((g): BuyId => `gun:${g}`), ...LEAVES.map((k): BuyId => `throw:${k}`), 'bandage' as const].filter((i) => canDrop(p, i));
+export const dropsOf = (p: Player): BuyId[] => [...(Object.keys(p.guns) as WeaponId[]).map((g): BuyId => `gun:${g}`), ...LEAVES.map((k): BuyId => `throw:${k}`), ...p.mods.map((x): BuyId => `mod:${x}`), 'bandage' as const].filter((i) => canDrop(p, i));
 function putDown(p: Player, item: BuyId): Rounds | undefined {
   const [kind, id] = item.split(':');
-  if (kind === 'throw') { p.throws[id as Kind]--; return; } if (kind !== 'gun') { p.bandages--; return; }
-  const g = p.guns[id as WeaponId]!; delete p.guns[id as WeaponId]; if (p.held === id) { p.held = 'pistol'; p.reloadUntil = 0; } return { mag: g.mag, reserve: g.reserve };
+  if (kind === 'throw') { p.throws[id as Kind]--; return; } if (kind === 'mod') { p.mods = p.mods.filter((x) => x !== id); return; } if (kind !== 'gun') { p.bandages--; return; }
+  const g = p.guns[id as WeaponId]!; delete p.guns[id as WeaponId]; if (p.held === id) { p.held = 'pistol'; p.reloadUntil = 0; } return { mag: g.mag, reserve: g.reserve, ...(g.on?.length ? { on: g.on } : {}) };
 }
 /** Guns keep the rounds they were left with. Two of the same gun in one place become one with all the rounds. */
 function into(c: Crate, item: BuyId, rounds?: Rounds) {
   if (!rounds) { c.items.push(item); return; }
   const w = WEAPONS[item.split(':')[1] as WeaponId], had = c.items.includes(item) ? c.left?.[item] ?? { mag: w.mag, reserve: w.reserve } : null;
-  if (!had) c.items.push(item); c.left = { ...c.left, [item]: had ? { mag: had.mag, reserve: had.reserve + rounds.mag + rounds.reserve } : rounds };
+  if (!had) c.items.push(item); else for (const x of rounds.on ?? []) c.items.push(`mod:${x}`); // its attachments lie beside it
+  c.left = { ...c.left, [item]: had ? { ...had, reserve: had.reserve + rounds.mag + rounds.reserve } : rounds };
 }
 const without = (p: Player, item: BuyId): Player => { const q = { ...p, guns: { ...p.guns }, throws: { ...p.throws } }; putDown(q, item); return q; };
 /** What you would put down to make room for this. Null when nothing you carry would help, or there is room already. */
 export function swapFor(p: Player, item: BuyId, now: number, rounds?: Rounds): BuyId | null {
   const [kind, id] = item.split(':'); if (!cantTake(p, item, now, rounds)) return null;
   const guns = (Object.keys(p.guns) as WeaponId[]).sort((a, b) => Number(b === p.held) - Number(a === p.held) || WEAPONS[b].kg - WEAPONS[a].kg).map((g): BuyId => `gun:${g}`);
-  const could: BuyId[] = kind === 'gun' && !p.guns[id as WeaponId] ? guns : kind === 'throw' && id !== 'fire' ? [id === 'frag' ? 'throw:flash' : 'throw:frag'] : [];
+  const could: BuyId[] = kind === 'gun' && !p.guns[id as WeaponId] ? guns : kind === 'throw' && id !== 'fire' ? BELT.filter((k) => k !== id).map((k): BuyId => `throw:${k}`) : [];
   return could.find((x) => canDrop(p, x) && !cantTake(without(p, x), item, now, rounds)) ?? null;
 }
 export function cantTake(p: Player, item: BuyId, now: number, rounds?: Rounds): string | null {
@@ -686,7 +722,8 @@ export function cantTake(p: Player, item: BuyId, now: number, rounds?: Rounds): 
   if (item === 'bandage' && p.bandages >= BANDAGE.max) return 'Bandages full';
   if (kind === 'throw' && (id === 'fire' ? p.throws.fire >= THROW.made : onBelt(p) >= THROW.belt)) return id === 'fire' ? 'Molotovs full' : 'Belt full';
   if (kind === 'part' && p.parts[id as PartId] >= PARTS[id as PartId].max) return 'Full';
-  const kg = kind === 'gun' && rounds ? (have ? 0 : w.kg) + (rounds.mag + rounds.reserve) * w.roundKg : have ? w.crate * w.roundKg : weightOf(item, p), over = loadOf(p) + kg - carryLimit(p);
+  if (kind === 'mod') { const no = noMod(p, id as ModId); if (no) return no; }
+  const kg = kind === 'gun' && rounds ? (have ? 0 : w.kg + (rounds.on ?? []).reduce((n, x) => n + MODS[x].kg, 0)) + (rounds.mag + rounds.reserve) * w.roundKg : have ? w.crate * w.roundKg : weightOf(item, p), over = loadOf(p) + kg - carryLimit(p);
   return over > 0.001 && kg > 0 ? `${Math.max(0.1, over).toFixed(1)} kg too heavy` : null;
 }
 
@@ -700,10 +737,11 @@ function buy(p: Player, item: BuyId, now: number, refuse: (why: string) => GameE
 }
 function give(p: Player, item: BuyId, now: number, rounds?: Rounds) {
   const [kind, id] = item.split(':');
-  if (kind === 'gun' && p.guns[id as WeaponId]) p.guns[id as WeaponId]!.reserve += rounds ? rounds.mag + rounds.reserve : WEAPONS[id as WeaponId].crate; // already have one: its rounds
+  if (kind === 'gun' && p.guns[id as WeaponId]) { p.guns[id as WeaponId]!.reserve += rounds ? rounds.mag + rounds.reserve : WEAPONS[id as WeaponId].crate; for (const x of rounds?.on ?? []) stow(p, x); } // already have one: its rounds and what was on it
+  else if (kind === 'mod') { if (readyFor(p, id as ModId)) fit(p, p.held, id as ModId); else p.mods.push(id as ModId); }
   else if (kind === 'gun') {
     const w = WEAPONS[id as WeaponId];
-    p.guns[w.id] = rounds ? { mag: rounds.mag, reserve: rounds.reserve } : { mag: w.mag, reserve: w.reserve };
+    p.guns[w.id] = rounds ? { ...rounds } : { mag: w.mag, reserve: w.reserve };
     p.held = w.id;
     p.reloadUntil = 0;
     p.busyUntil = 0;

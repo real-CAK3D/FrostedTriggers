@@ -6,7 +6,11 @@ import { CLIPS } from './clips';
 let ctx: AudioContext | null = null;
 let out: AudioNode;
 let noise: AudioBuffer;
-let ears: BiquadFilterNode, level: GainNode, volume = 0.8;
+let ears: BiquadFilterNode, level: GainNode, tunes: GainNode, volume = 0.8, music = 0.45;
+/** 0 to 1. */
+export function setMusic(v: number) { music = v; if (ctx) tunes.gain.value = v * 1.3; }
+/** Where the soundtrack goes in: past the squeezing that gunshots get, but before ringing ears. */
+export const musicLine = () => (ctx && music > 0 ? { ctx, into: tunes } : null);
 /** 0 to 1. */
 export function setVolume(v: number) { volume = v; if (ctx) level.gain.value = v * 1.25; }
 
@@ -18,7 +22,7 @@ export function unlockAudio() {
   const squash = ctx.createDynamicsCompressor();
   squash.threshold.value = -14; squash.ratio.value = 6; squash.attack.value = 0.001; squash.release.value = 0.12;
   ears = ctx.createBiquadFilter(); ears.type = 'lowpass'; ears.frequency.value = 20000; level = ctx.createGain();
-  squash.connect(ears).connect(level).connect(ctx.destination); setVolume(volume);
+  squash.connect(ears).connect(level).connect(ctx.destination); tunes = ctx.createGain(); tunes.connect(ears); setVolume(volume); setMusic(music);
   out = squash;
   noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const d = noise.getChannelData(0);
@@ -100,8 +104,13 @@ const SHOTS: Record<WeaponId, { vol: number; crack: number; body: number; tail: 
 };
 const LOUD: Record<WeaponId, number> = { pistol: 0.8, smg: 0.62, rifle: 0.85, shotgun: 1, sniper: 1, lmg: 0.85 };
 /** `metres` and `side` (-1 left to 1 right) say where somebody else's shot came from. */
-export function gunshot(id: WeaponId, far = false, metres = 25, side = 0) {
+export function gunshot(id: WeaponId, far = false, metres = 25, side = 0, quiet = false) {
   if (!ctx) return;
+  if (quiet) { // a cough and the click of the action
+    const t = ctx.currentTime, v = LOUD[id] * (far ? Math.min(0.3, 1.6 / (metres + 3)) : 0.42); if (v < 0.04) return;
+    play(id, { vol: v * 0.6, muffle: 900, rate: 1.15, pan: side * 0.85 }); hiss(t, 0.07, v, 'bandpass', 1500, 500, 0.7); hiss(t + 0.03, 0.03, v * 0.5, 'highpass', 3500); if (!far && id === 'sniper') { play('boltOpen', { at: 0.42, vol: 0.6, rate: 1.25, handling: true }); play('boltShut', { at: 0.86, vol: 0.6, onPeak: true, handling: true }); }
+    return;
+  }
   if (pack) {
     if (far) { play(`${id}Far`, { vol: LOUD[id] * Math.min(0.75, 9 / (metres + 7)), at: Math.min(0.5, metres / 340), pan: side * 0.85, muffle: Math.max(2200, 15000 - metres * 160) }); return; }
     play(id, { vol: LOUD[id] });
@@ -227,6 +236,13 @@ export function flashSound(metres: number, power: number, side = 0) {
   if (!play('blast', { ...away(metres, side), vol: v * 1.2, rate: 1.55 })) { hiss(t, 0.05, v, 'highpass', 2500); hiss(t, 0.4, v * 0.8, 'lowpass', 5000, 200); tone(t, 0.2, v, 160, 40); }
   if (power > 0.25) { tone(t + 0.05, 1.5 + power * 3, 0.16 * power, 3950, 3900); tone(t + 0.05, 1 + power * 2.4, 0.08 * power, 5870, 5850); }
 }
+/** A pop, then the canister hissing itself empty. */
+export function smokeSound(metres: number, side = 0) {
+  if (!ctx) return; const keep = out, pan = ctx.createStereoPanner(), t = ctx.currentTime + Math.min(0.2, metres / 340), v = Math.min(1, 4 / (metres + 3)); pan.pan.value = side * 0.8; pan.connect(keep); out = pan;
+  tone(t, 0.12, v * 0.6, 260, 70); hiss(t, 0.1, v * 0.7, 'lowpass', 3000, 500); hiss(t + 0.05, 1.8, v * 0.4, 'bandpass', 5200, 3800, 0.8); for (let i = 0; i < 6; i++) hiss(t + 0.8 + i * 1.7, 2.6, v * (0.2 - i * 0.022), 'bandpass', 3900 - i * 220, 3300 - i * 260, 0.9); out = keep;
+}
+/** Somebody on your team points something out. */
+export function pingSound(kind: 'go' | 'foe' | 'crate') { if (!ctx) return; const t = ctx.currentTime; if (kind === 'foe') for (const d of [0, 0.1]) tone(t + d, 0.09, 0.22, 1480, 1400, 'triangle'); else { tone(t, 0.1, 0.2, kind === 'go' ? 880 : 1046, undefined, 'triangle'); tone(t + 0.09, 0.2, 0.2, kind === 'go' ? 1318 : 1568, undefined, 'triangle'); } }
 export function fireSound(metres: number, side = 0) {
   if (!ctx) return;
   const t = ctx.currentTime, v = Math.min(1, 6 / (metres + 4)), from = away(metres, side), at = from.at!;

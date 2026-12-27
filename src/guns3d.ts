@@ -2,7 +2,7 @@
 // the trigger, with moving parts named slide, mag, handle and cover. Artists are credited in credits.ts.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { WeaponId } from './catalog';
+import { type ModId, type WeaponId } from './catalog';
 import type { Kind } from './field';
 
 type V3 = [number, number, number];
@@ -112,16 +112,82 @@ export function buildDrone(kind: DroneKind): THREE.Group {
 export const caseMaterial = M.brass;
 
 // Grenades are real modelled files too, prepared by tools/prepare-grenades.py. Drawn larger than life, so they can be seen in time.
-const SIZE: Record<Kind, number> = { frag: 2.4, flash: 2.1, fire: 1.7 };
+const SIZE: Record<Kind, number> = { frag: 2.4, flash: 2.1, smoke: 2.1, fire: 1.7 };
 const thrown = new Map<Kind, Promise<THREE.Object3D>>();
 export function loadThrown(kind: Kind): Promise<THREE.Object3D> {
   let p = thrown.get(kind);
+  if (!p && kind === 'smoke') thrown.set(kind, (p = Promise.resolve(smokeCan())));
   if (!p) {
     p = loader.loadAsync(`./guns/${kind}.glb?v=2`).then(({ scene }) => { scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (m) m.envMapIntensity = 1.4; }); return scene; });
     p.catch(() => thrown.delete(kind));
     thrown.set(kind, p);
   }
   return p;
+}
+const tube = (r: number, l: number, m: THREE.Material, top = r, sides = 40) => new THREE.Mesh(new THREE.CylinderGeometry(top, r, l, sides), m);
+const block = (x: number, y: number, z: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(x, y, z), m);
+const at = <T extends THREE.Object3D>(o: T, x: number, y: number, z: number) => { o.position.set(x, y, z); return o; };
+/** A smoke canister: painted can with a band and holes in the top, a fuze, a lever and a pin. Built here, in metres. */
+function smokeCan(): THREE.Object3D {
+  const g = new THREE.Group(), paint = mat(0x6f7d74, 0.25, 0.62, 0.5), band = mat(0xe8edf0, 0.1, 0.6, 0.3);
+  g.add(tube(0.029, 0.112, paint), at(tube(0.0294, 0.014, band), 0, 0.02, 0), at(tube(0.0294, 0.005, band), 0, 0.002, 0));
+  for (const y of [-0.056, 0.056]) { const rim = new THREE.Mesh(new THREE.TorusGeometry(0.0285, 0.0017, 10, 40), M.steel); rim.rotation.x = Math.PI / 2; g.add(at(rim, 0, y, 0)); }
+  for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2; g.add(at(tube(0.0032, 0.001, M.black, 0.0032, 14), Math.cos(a) * 0.019, 0.0566, Math.sin(a) * 0.019)); }
+  g.add(at(tube(0.011, 0.02, M.steel, 0.009), 0, 0.066, 0), at(block(0.014, 0.012, 0.018, M.steel), 0, 0.08, 0));
+  const lever = block(0.012, 0.085, 0.002, M.bright); lever.rotation.x = -0.12; g.add(at(lever, 0, 0.044, 0.033), at(block(0.012, 0.002, 0.03, M.bright), 0, 0.087, 0.014));
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.012, 0.0011, 8, 32), M.bright); ring.rotation.y = 0.5; g.add(at(ring, -0.02, 0.074, 0.004)); return g;
+}
+
+// ---- Attachments. Built here in metres, pointing along -Z like the guns, with the origin where they meet the gun.
+const glass = new THREE.MeshPhysicalMaterial({ color: 0x9fd0ff, transparent: true, opacity: 0.1, roughness: 0.05, metalness: 0, envMapIntensity: 0.35, depthWrite: false, side: THREE.DoubleSide });
+const LONG = 0.135; // of the silencer
+export function buildMod(x: ModId): THREE.Group {
+  const g = new THREE.Group(); g.name = `mod:${x}`;
+  if (x === 'dot') {
+    // A rounded hood around the glass, on a clamp with two bolts, with buttons and a small lamp housing behind.
+    const round = (w: number, h: number, r: number, path: THREE.Path) => { const x = w / 2, y = h / 2; path.moveTo(-x + r, -y); path.lineTo(x - r, -y); path.absarc(x - r, -y + r, r, -Math.PI / 2, 0, false); path.lineTo(x, y - r); path.absarc(x - r, y - r, r, 0, Math.PI / 2, false); path.lineTo(-x + r, y); path.absarc(-x + r, y - r, r, Math.PI / 2, Math.PI, false); path.lineTo(-x, -y + r); path.absarc(-x + r, -y + r, r, Math.PI, Math.PI * 1.5, false); return path; };
+    const rim = round(0.0315, 0.0285, 0.008, new THREE.Shape()) as THREE.Shape; rim.holes.push(round(0.0262, 0.0232, 0.006, new THREE.Path()));
+    const hood = new THREE.Mesh(new THREE.ExtrudeGeometry(rim, { depth: 0.02, bevelEnabled: true, bevelSize: 0.0007, bevelThickness: 0.0009, bevelSegments: 3, curveSegments: 12 }), M.black);
+    const base = new THREE.Mesh(new THREE.ExtrudeGeometry(round(0.026, 0.05, 0.004, new THREE.Shape()) as THREE.Shape, { depth: 0.005, bevelEnabled: true, bevelSize: 0.0008, bevelThickness: 0.001, bevelSegments: 3 }), M.black); base.rotation.x = -Math.PI / 2;
+    g.add(at(hood, 0, 0.0195, -0.019), at(base, 0, 0.001, 0), at(block(0.0255, 0.0226, 0.0006, glass), 0, 0.0195, -0.014), at(block(0.012, 0.004, 0.012, M.black), 0, 0.0085, 0.014), at(tube(0.0016, 0.0008, M.steel, 0.0016, 16), -0.004, 0.0108, 0.014), at(tube(0.0016, 0.0008, M.steel, 0.0016, 16), 0.004, 0.0108, 0.014));
+    for (const z of [-0.012, 0.014]) { const bolt = tube(0.0028, 0.003, M.steel, 0.0028, 6); bolt.rotation.z = Math.PI / 2; g.add(at(bolt, 0.0148, 0.0035, z)); }
+    const knob = tube(0.005, 0.005, M.steel, 0.005, 20); knob.rotation.z = Math.PI / 2; g.add(at(knob, 0.0185, 0.0195, -0.009));
+    const spot = new THREE.Mesh(new THREE.SphereGeometry(0.0008, 12, 12), new THREE.MeshBasicMaterial({ color: 0xff2414, toneMapped: false })); spot.name = 'reticle'; spot.visible = false; spot.renderOrder = 5; const halo = new THREE.Mesh(new THREE.CircleGeometry(0.0018, 24), new THREE.MeshBasicMaterial({ color: 0xff2414, transparent: true, opacity: 0.3, depthWrite: false, toneMapped: false })); spot.add(halo); g.add(at(spot, 0, 0.0195, -0.0125));
+  } else if (x === 'quiet') {
+    const lay = (o: THREE.Mesh, z: number) => { o.rotation.x = Math.PI / 2; g.add(at(o, 0, 0, z)); };
+    lay(tube(0.0165, LONG - 0.012, M.black), -LONG / 2 - 0.004); lay(tube(0.0135, 0.012, M.steel), -0.004); lay(tube(0.0148, 0.003, M.steel), -LONG); lay(tube(0.005, 0.0012, mat(0x050505, 0, 1), 0.005, 24), -LONG - 0.0018);
+    for (let i = 0; i < 5; i++) { const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0165, 0.0009, 8, 40), M.steel); g.add(at(ring, 0, 0, -0.03 - i * 0.008)); }
+  } else if (x === 'grip') {
+    const hold = tube(0.0135, 0.07, M.black, 0.0165, 28); hold.rotation.x = -0.14; g.add(at(block(0.024, 0.01, 0.05, M.black), 0, -0.004, 0), at(hold, 0, -0.042, 0.004), at(tube(0.0155, 0.005, M.steel, 0.0135, 28), 0, -0.078, 0.009));
+    for (let i = 0; i < 5; i++) { const rib = new THREE.Mesh(new THREE.TorusGeometry(0.0158 - i * 0.0004, 0.0012, 8, 28), M.black); rib.rotation.x = Math.PI / 2 - 0.14; g.add(at(rib, 0, -0.022 - i * 0.01, 0.0015 + i * 0.0014)); }
+  } else if (x === 'laser') {
+    g.add(at(block(0.022, 0.018, 0.048, M.black), 0, -0.01, 0), at(block(0.014, 0.004, 0.03, M.steel), 0, -0.0205, 0.002)); const nose = tube(0.0062, 0.006, M.steel, 0.0062, 24); nose.rotation.x = Math.PI / 2; g.add(at(nose, 0, -0.01, -0.026));
+    const eye = new THREE.Mesh(new THREE.CircleGeometry(0.0038, 20), new THREE.MeshBasicMaterial({ color: 0xff3020, toneMapped: false })); eye.rotation.y = Math.PI; eye.name = 'eye'; g.add(at(eye, 0, -0.01, -0.0295));
+  }
+  return g;
+}
+/** What is fitted to a gun: the parts, the new line of sight, the new end of the barrel, the laser's eye. */
+export interface Kit { key: string; group: THREE.Group; sight: number | null; muzzle: THREE.Vector3; eye: THREE.Object3D | null; dot: THREE.Object3D | null; quiet: boolean; big: number }
+const SEAT: Record<WeaponId, { dot: number; under: number }> = { pistol: { dot: 0.022, under: -0.06 }, smg: { dot: -0.08, under: -0.2 }, rifle: { dot: -0.09, under: -0.235 }, shotgun: { dot: -0.07, under: -0.36 }, sniper: { dot: 0, under: -0.3 }, lmg: { dot: -0.1, under: -0.33 } };
+const seats = new Map<string, number>();
+/** How high the gun's top (or low its underside) is at a point along it, felt out with a ray. */
+function edgeAt(g: Gun, z: number, top: boolean): number {
+  const key = `${g.id}${z}${top}`, had = seats.get(key); if (had !== undefined) return had;
+  g.root.updateWorldMatrix(true, true); const body = g.root.children[0], hits: number[] = [];
+  for (const dz of [-0.018, 0, 0.018]) { const from = g.root.localToWorld(new THREE.Vector3(0, top ? 0.6 : -0.6, z + dz)), way = new THREE.Vector3(0, top ? -1 : 1, 0).transformDirection(g.root.matrixWorld), h = new THREE.Raycaster(from, way, 0, 2).intersectObject(body, true).find((x) => (x.object as THREE.Mesh).isMesh); if (h) hits.push(g.root.worldToLocal(h.point).y); }
+  const y = hits.length ? (top ? Math.max(...hits) : Math.min(...hits)) : top ? g.fit.sight - 0.02 : 0; seats.set(key, y); return y;
+}
+export function buildKit(g: Gun, on: readonly ModId[]): Kit {
+  const group = new THREE.Group(), seat = SEAT[g.id], k: Kit = { key: on.join(), group, sight: null, muzzle: g.muzzle.clone(), eye: null, dot: null, quiet: on.includes('quiet'), big: on.includes('big') ? 1.32 : 1 }; group.name = 'kit';
+  for (const x of on) {
+    if (x === 'big') continue; const o = buildMod(x); group.add(o);
+    if (x === 'dot') { // sits high enough to see over the iron sights, on a block if it has to
+      const top = edgeAt(g, seat.dot, true), base = Math.max(top, g.fit.sight - 0.0135); if (base - top > 0.001) group.add(at(block(0.018, base - top + 0.004, 0.044, M.black), 0, (base + top) / 2 - 0.002, seat.dot));
+      o.position.set(0, base, seat.dot); k.sight = base + 0.0195; k.dot = o.getObjectByName('reticle')!;
+    } else if (x === 'quiet') { o.position.copy(g.muzzle); if (g.id === 'pistol') o.scale.setScalar(0.88); k.muzzle.z -= LONG * o.scale.x; }
+    else { o.position.set(0, edgeAt(g, seat.under, false), seat.under); if (x === 'laser') k.eye = o.getObjectByName('eye')!; }
+  }
+  return k;
 }
 /** Starts as a plain shape if the model is still on its way. */
 export function buildThrown(kind: Kind): THREE.Group {

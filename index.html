@@ -24,6 +24,7 @@
 <canvas id="marks"></canvas>
 <canvas id="view"></canvas>
 <div id="scope" hidden><i></i></div>
+<div id="haze"></div>
 <div id="hurt"></div>
 <canvas id="blood"></canvas>
 <canvas id="holes"></canvas>
@@ -57,6 +58,7 @@
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="marker"><i></i><i></i><i></i><i></i></div>
   <div id="numbers"></div>
+  <div id="pings" aria-hidden="true"></div>
   <div id="arrow" hidden></div>
   <div id="danger" hidden><i></i><span></span></div>
   <div id="notice"></div>
@@ -72,7 +74,7 @@
     <button id="cratebtn" hidden></button>
     <button id="frag" hidden><b id="frags"></b></button>
     <div class="pair"><button id="bagbtn" data-act="bag">Bag</button><button id="radio" aria-pressed="false" hidden>Radio</button></div>
-    <button id="shopbtn" data-act="shop"><b id="points">0</b> Shop</button>
+    <div class="pair"><button id="shopbtn" data-act="shop"><b id="points">0</b> Shop</button><button id="pingbtn" data-act="ping" hidden>Ping</button></div>
   </div>
   <div id="right">
     <button id="duck" aria-pressed="false">Duck</button>
@@ -90,6 +92,7 @@
   <div class="belt"><h3>Belt</h3><div id="bagbelt"></div></div>
   <div class="pouch"><h3>Ammo pouch</h3><div id="bagammo"></div></div>
   <div class="roll"><h3>Bag</h3><div id="bagroll"></div><div id="bagmake"></div><div class="progress"><i id="making"></i></div></div>
+  <div id="kit" hidden><h3>Attachments</h3><div id="bagkit"></div></div>
   <div id="bagdrop" hidden><h3>Put down for someone else</h3><div class="chips"></div></div>
 </section>
 <section id="credits" hidden></section>

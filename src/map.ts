@@ -1,6 +1,7 @@
 // The game map: the real place, or the rooms you marked, drawn to suit the match's theme. Also the little map and the compass.
 import { len, type Vec, type Wall } from './field';
 import { LAND_REACH, type Land } from './land';
+import type { PingKind } from './rules';
 import type { Crate, Ring } from './loot';
 import { FOOT, THINGS, type Placed } from './plan';
 
@@ -13,7 +14,7 @@ export const THEMES: Record<string, Look> = {
 };
 export const themeOf = (id: string) => THEMES[id] ?? THEMES.frost;
 
-export interface Seen { walls: Wall[]; land: Land | null; theme: string; reach: number; crates: Crate[]; ring: Ring | null; zone: number | null; now: number; you: Vec; yaw: number; mates: { at: Vec; name: string }[]; foes: { at: Vec; age: number }[]; edge?: number; make?: { things: Placed[]; picked: number; wall: number; line: Wall | null } } // edge: how far the play area goes. make: a map being made
+export interface Seen { walls: Wall[]; land: Land | null; theme: string; reach: number; crates: Crate[]; ring: Ring | null; zone: number | null; now: number; you: Vec; yaw: number; pings: { at: Vec; kind: PingKind }[]; mates: { at: Vec; name: string }[]; foes: { at: Vec; age: number }[]; edge?: number; make?: { things: Placed[]; picked: number; wall: number; line: Wall | null } } // edge: how far the play area goes. make: a map being made
 /** Same place, same numbers: shuffles that don't change from phone to phone. */
 const fixed = (seed: number) => () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
 type G = CanvasRenderingContext2D;
@@ -81,10 +82,12 @@ const plans = (g: G, s: Seen, k: number, r: number) => {
     g.restore();
   });
 };
+export const PING: Record<PingKind, { tint: string; says: string; path: string }> = { go: { tint: '#4de8ff', says: 'Go here', path: 'M12 21 4 10h5V3h6v7h5Z' }, foe: { tint: '#ff4b3a', says: 'Enemy', path: 'M12 2 22 12 12 22 2 12Z' }, crate: { tint: '#ffc24d', says: 'Crate', path: 'M3 6h18v13H3Z' } };
 const things = (g: G, s: Seen, k: number, r: number, turn: number, label: string | null) => {
   const spot = (at: Vec, f: () => void) => { g.save(); g.translate(at[0] * k, -at[1] * k); g.rotate(turn); f(); g.restore(); };
   if (s.zone !== null) { g.beginPath(); g.arc(0, 0, s.zone * k, 0, 7); g.fillStyle = 'rgba(255,255,255,.25)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = r * 0.3; g.stroke(); }
   for (const c of s.crates) if (!c.emptyAt) spot(c.at, () => { g.globalAlpha = c.landAt > s.now ? 0.55 + Math.sin(s.now / 120) * 0.3 : 1; boxAt(g, 0, 0, r, c, s.now); g.globalAlpha = 1; });
+  for (const p of s.pings) spot(p.at, () => { const z = r / 8; g.scale(z, z); g.translate(-12, -12); const q = new Path2D(PING[p.kind].path); g.fillStyle = PING[p.kind].tint; g.strokeStyle = '#13212a'; g.lineWidth = 3; g.lineJoin = 'round'; g.stroke(q); g.fill(q); });
   for (const f of s.foes) spot(f.at, () => { g.globalAlpha = Math.max(0, 1 - f.age / 3000); g.fillStyle = '#ff4b3a'; g.beginPath(); g.arc(0, 0, r * 0.9, 0, 7); g.fill(); g.strokeStyle = '#ff4b3a'; g.lineWidth = 2; g.beginPath(); g.arc(0, 0, r * (1 + (f.age / 3000) * 3), 0, 7); g.stroke(); g.globalAlpha = 1; });
   for (const m of s.mates) spot(m.at, () => { g.fillStyle = '#5dff6a'; g.strokeStyle = '#13212a'; g.lineWidth = r * 0.3; g.beginPath(); g.arc(0, 0, r * 0.8, 0, 7); g.fill(); g.stroke(); if (label) { g.font = label; g.textAlign = 'center'; g.fillStyle = '#fff'; g.lineWidth = 4; g.strokeText(m.name, 0, -r * 1.7); g.fillText(m.name, 0, -r * 1.7); } });
 };
@@ -100,7 +103,7 @@ export function mini(c: HTMLCanvasElement, s: Seen) {
   ringOn(g, s, k, 400 * k, 2 * d); things(g, s, k, 5 * d, -s.yaw, null); g.restore();
   // Crates and the next circle that are too far to show sit on the rim.
   const rim = (at: Vec, tint: string) => { const v: Vec = [at[0] - s.you[0], at[1] - s.you[1]]; if (len(v) < see * 0.94) return; const a = Math.atan2(-v[0], v[1]) - s.yaw; g.fillStyle = tint; g.beginPath(); g.arc(R - Math.sin(a) * (R - 5 * d), R - Math.cos(a) * (R - 5 * d), 3.5 * d, 0, 7); g.fill(); };
-  for (const x of s.crates) if (!x.emptyAt) rim(x.at, x.drop ? '#ff6a13' : x.openAt ? '#ffd9a0' : '#b98a4e'); for (const m of s.mates) rim(m.at, '#5dff6a');
+  for (const x of s.crates) if (!x.emptyAt) rim(x.at, x.drop ? '#ff6a13' : x.openAt ? '#ffd9a0' : '#b98a4e'); for (const m of s.mates) rim(m.at, '#5dff6a'); for (const p of s.pings) rim(p.at, PING[p.kind].tint);
   g.save(); g.translate(R, R); arrow(g, 6 * d); g.restore(); g.beginPath(); g.arc(R, R, R - d, 0, 7); g.strokeStyle = 'rgba(237,244,247,.7)'; g.lineWidth = 2 * d; g.stroke();
 }
 /** Pixels to the metre on the whole map, before screen sharpness. */
@@ -127,7 +130,7 @@ export function compass(c: HTMLCanvasElement, s: Seen, north: boolean) {
   g.clearRect(0, 0, W, H); g.textAlign = 'center'; g.fillStyle = '#edf4f7';
   for (let i = 0; i < 24; i++) { const at = x((-i * Math.PI) / 12); if (at === null) continue; const big = i % 6 === 0; g.globalAlpha = 1 - Math.abs(at / W - 0.5) * 1.3; if (north && i % 3 === 0) { g.font = `${big ? 700 : 500} ${(big ? 17 : 13) * d}px "Barlow Condensed", sans-serif`; g.fillText(['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][i / 3], at, 15 * d); } else g.fillRect(at - d / 2, 5 * d, d, 9 * d); }
   const mark = (v: Vec, tint: string, r: number) => { const far = len([v[0] - s.you[0], v[1] - s.you[1]]), at = x(Math.atan2(-(v[0] - s.you[0]), v[1] - s.you[1])); if (at === null || far < 0.5) return; g.globalAlpha = 1; g.fillStyle = tint; g.beginPath(); g.moveTo(at, H - 9 * d); g.lineTo(at + r * d, H - 1 * d); g.lineTo(at - r * d, H - 1 * d); g.fill(); };
-  for (const q of s.crates) if (!q.emptyAt) mark(q.at, q.drop ? '#ff6a13' : '#d9a562', 5); for (const m of s.mates) mark(m.at, '#5dff6a', 5); for (const f of s.foes) mark(f.at, '#ff4b3a', 7);
+  for (const q of s.crates) if (!q.emptyAt) mark(q.at, q.drop ? '#ff6a13' : '#d9a562', 5); for (const m of s.mates) mark(m.at, '#5dff6a', 5); for (const f of s.foes) mark(f.at, '#ff4b3a', 7); for (const p of s.pings) mark(p.at, PING[p.kind].tint, 8);
   if (s.ring && len([s.you[0] - s.ring.to.at[0], s.you[1] - s.ring.to.at[1]]) > s.ring.to.r) mark(s.ring.to.at, '#ffffff', 7);
   g.globalAlpha = 1; g.fillStyle = '#ff6a13'; g.fillRect(W / 2 - d, 0, 2 * d, 5 * d);
 }

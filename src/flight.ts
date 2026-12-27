@@ -12,7 +12,7 @@ export interface Bounce { t: number; on: 'floor' | 'wall' | 'ceiling'; speed: nu
 export interface Flight { legs: Leg[]; hits: Bounce[]; boom: number } // boom: seconds until it goes off
 /** What each one is made of: how much speed it keeps bouncing back, sliding along, and how fast rolling stops it. */
 const FEEL: Record<Kind, { back: number; along: number; drag: number }> = {
-  frag: { back: 0.34, along: 0.5, drag: 3.6 }, flash: { back: 0.44, along: 0.58, drag: 3 }, fire: { back: 0, along: 0, drag: 9 },
+  frag: { back: 0.34, along: 0.5, drag: 3.6 }, flash: { back: 0.44, along: 0.58, drag: 3 }, smoke: { back: 0.4, along: 0.55, drag: 3 }, fire: { back: 0, along: 0, drag: 9 },
 };
 const ease = (n: number) => Math.round(n * 1000) / 1000; // millimetres are plenty, and it keeps the message small
 

@@ -1,15 +1,20 @@
 // The pages that slide over the game: settings, how to play and your record.
 import { FAIR, LEVELS, REVIVE, RULES, ZONE, ZONE_ORDER, ZONES } from './catalog';
-import { DUCK } from './catalog';
+import { DUCK, SPARE_MODS } from './catalog';
+import { THROWN } from './field';
+import type { Tune } from './tunes';
 import { record, settings, type Settings } from './settings';
 
 const row = (name: string, info: string, control: string) => `<div class="set"><div><strong>${name}</strong>${info ? `<small>${info}</small>` : ''}</div>${control}</div>`;
 const pick = <K extends keyof Settings>(k: K, options: [string, string][]) => `<div class="pick" role="group">${options.map(([v, label]) => `<button data-act="set:${k}:${v}" aria-pressed="${String(settings[k]) === v}">${label}</button>`).join('')}</div>`;
 const onOff = (k: keyof Settings) => pick(k, [['true', 'On'], ['false', 'Off']]);
 
+const TRACKS: [Tune, string][] = [['title', 'Title'], ['waiting', 'Waiting'], ['frost', 'Whiteout'], ['dust', 'Dust Bowl'], ['neon', 'Night Shift'], ['toxic', 'Fallout'], ['final', 'Last minute'], ['win', 'Win'], ['lose', 'Lose']];
 const settingsPage = () => `
   <h3>Sound and touch</h3>
   ${row('Volume', '', `<input type="range" id="volume" min="0" max="100" step="5" value="${settings.volume}" aria-label="Volume">`)}
+  ${row('Music', 'Quieter during a match. All the way down turns it off', `<input type="range" id="music" min="0" max="100" step="5" value="${settings.music}" aria-label="Music volume">`)}
+  <div class="set tunes"><div><strong>Listen to the music</strong><small>Tap again to stop</small></div><div class="pick" role="group">${TRACKS.map(([id, name]) => `<button data-act="hear:${id}" aria-pressed="false">${name}</button>`).join('')}</div></div>
   ${row('Team radio', 'Hear teammates, and hold Radio to talk to them. The microphone is only on while you talk', onOff('radio'))}
   ${row('Try the radio', 'Hold, say something, let go and hear how you sound. Nothing is sent', '<button id="radiotest">Hold to talk</button>')}
   ${row('Vibration', 'iPhones do not allow it in the browser', onOff('buzz'))}
@@ -45,6 +50,12 @@ const guide = () => `
   <h3>Stay in</h3>
   <p>A wound bleeds until you bandage it from your bag. Lost health stays lost. You can come back ${RULES.lives} times.</p>
   <p>If a grenade lands near you, run. If you can't, duck: it cuts blast damage by ${Math.round((1 - DUCK.blast) * 100)}% and softens a flashbang. You can stay down for ${DUCK.maxMs / 1000} seconds and can't shoot while you do. It does nothing against fire.</p>
+  <h3>Smoke</h3>
+  <p>A smoke grenade fills about ${Math.round(THROWN.smoke.radius * 2)} m with thick smoke for ${THROWN.smoke.burnMs / 1000} seconds. Your crosshair stops picking people out through it, and drones lose sight of you. Bullets still go through. Thermal sees through smoke.</p>
+  <h3>Attachments</h3>
+  <p>Red dots, silencers, foregrips, lasers and big magazines come from crates and the shop. They go on the gun in your hands if they fit. Open your bag to fit or remove them. You can carry ${SPARE_MODS} spares. A silencer also keeps you off enemy maps when you fire.</p>
+  <h3>Point things out</h3>
+  <p>In team matches, aim at an enemy, a crate or a place and tap Ping. Your team sees a marker there with the distance, and it shows on their maps. Enemies stay marked for 5 seconds, places for 12.</p>
   <h3>Get a teammate up</h3>
   <p>In a team match, zero health puts you down instead of out. Stay where you are. A teammate has ${REVIVE.waitMs / 1000} seconds to come within ${REVIVE.reach} m, point their camera at you and hold Revive for ${REVIVE.ms / 1000} seconds. You get up with ${REVIVE.health} health and keep the life. If nobody comes, it costs you one.</p>
   <h3>Fair play</h3>

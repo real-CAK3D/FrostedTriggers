@@ -1,12 +1,12 @@
 // What the bag, ammo pouch and belt look like. The pictures are taken from the real models once, when a match loads.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { BANDAGE, PART_ORDER, PARTS, type PartId, type WeaponId, WEAPON_ORDER, WEAPONS } from './catalog';
-import { KINDS, THROW, THROWN, type Kind } from './field';
-import { loadThrown, type Gun } from './guns3d';
+import { fitsOn, MOD_ORDER, MODS, type ModId, tuned, BANDAGE, PART_ORDER, PARTS, type PartId, type WeaponId, WEAPON_ORDER, WEAPONS } from './catalog';
+import { BELT, KINDS, THROW, THROWN, type Kind } from './field';
+import { buildMod, loadThrown, type Gun } from './guns3d';
 import { canMake, type Player } from './rules';
 
-type Pic = Kind | PartId | WeaponId | 'bandage' | `gun:${WeaponId}`;
+type Pic = Kind | PartId | WeaponId | 'bandage' | `gun:${WeaponId}` | `mod:${ModId}`;
 const pics: Partial<Record<Pic, string>> = {};
 
 function drawn(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
@@ -55,6 +55,7 @@ function fluid() {
 /** Photographs everything that goes in the bag. Safe to call again: it only takes what is missing. */
 export async function takePictures(gun: (id: WeaponId) => Promise<Gun>) {
   const todo: [Pic, () => Promise<THREE.Object3D | null>, number][] = [
+    ...MOD_ORDER.map((x): [Pic, () => Promise<THREE.Object3D | null>, number] => [`mod:${x}`, async () => { if (x !== 'big') return buildMod(x); const o = (await gun('rifle')).mag?.clone() ?? null; if (o) o.scale.y = 1.32; return o; }, x === 'laser' ? 2.5 : x === 'quiet' || x === 'big' ? 1.1 : 0.7]),
     ...KINDS.map((k): [Pic, () => Promise<THREE.Object3D>, number] => [k, async () => (await loadThrown(k)).clone(), 0.7]),
     ['bottle', async () => (await loadThrown('fire')).getObjectByName('bottle')?.clone() ?? null, 0.5],
     ['rag', async () => (await loadThrown('fire')).getObjectByName('rag')?.clone() ?? null, 1.2],
@@ -86,7 +87,7 @@ const SHAPES: Record<string, string> = {
   armor: '<path d="M7 3 9 6h6l2-3 3 2-1 6 1 9-4 1H8l-4-1 1-9-1-6Z"/><path d="M8 11h8M8 15h8" class="cut"/>',
   power: '<path d="M13 2 5 13h5l-1 9 9-12h-6Z"/>',
 };
-export const pictureOf = (item: string) => { const [kind, id] = item.split(':'); return pics[(kind === 'gun' ? item : kind === 'ammo' || kind === 'throw' || kind === 'part' ? id : kind) as Pic]; };
+export const pictureOf = (item: string) => { const [kind, id] = item.split(':'); return pics[(kind === 'gun' || kind === 'mod' ? item : kind === 'ammo' || kind === 'throw' || kind === 'part' ? id : kind) as Pic]; };
 /** A picture for anything that can be in a crate. */
 export function picOf(item: string): string {
   const [kind] = item.split(':'), src = pictureOf(item);
@@ -101,14 +102,15 @@ const empty = (name: string) => `<div class="gear gone"><b>${name}</b><small>Non
 /** The changing parts of the open bag. `ready` is what you already have in your hand. */
 export function bagParts(p: Player, ready: Kind | null) {
   const grab = (k: Kind, n = 1) => thing(k, THROWN[k].short, ready === k ? 'In hand. Tap to put back' : 'Tap to grab', `grab:${k}`, ready === k, n);
-  const belt = (['frag', 'flash'] as const).flatMap((k) => Array.from({ length: p.throws[k] }, () => k));
+  const belt = BELT.flatMap((k) => Array.from({ length: p.throws[k] }, () => k));
   const onlyOne = belt.length === 2 && belt[0] === belt[1];
   const loops = belt.map((k, i) => (onlyOne && i ? thing(k, THROWN[k].short, 'Tap to grab', `grab:${k}`) : grab(k)));
   while (loops.length < THROW.belt) loops.push('<div class="gear gone"><b>Empty loop</b><small>Shop sells more</small></div>');
   const can = canMake(p);
   return {
-    ammo: WEAPON_ORDER.filter((w) => p.guns[w]).map((w) => { const g = p.guns[w]!; return g.reserve > 0 ? thing(w, WEAPONS[w].name, `${g.reserve} spare${g.mag < WEAPONS[w].mag ? '. Tap to reload' : ''}`, `load:${w}`, p.held === w) : empty(WEAPONS[w].name); }).join(''),
+    ammo: WEAPON_ORDER.filter((w) => p.guns[w]).map((w) => { const g = p.guns[w]!; return g.reserve > 0 ? thing(w, WEAPONS[w].name, `${g.reserve} spare${g.mag < tuned(w, g.on).mag ? '. Tap to reload' : ''}`, `load:${w}`, p.held === w) : empty(WEAPONS[w].name); }).join(''),
     belt: loops.join(''),
+    kit: (p.guns[p.held]?.on ?? []).map((x) => thing(`mod:${x}`, MODS[x].name, 'Fitted. Tap to take off', `unfit:${x}`, true)).join('') + p.mods.map((x) => (fitsOn(x, p.held) ? thing(`mod:${x}`, MODS[x].name, 'Tap to fit', `fit:${x}`) : thing(`mod:${x}`, MODS[x].name, 'Does not fit this gun', null))).join(''),
     roll: (p.bandages ? thing('bandage', BANDAGE.name, p.bleed ? 'Tap to stop bleeding' : 'For when you bleed', p.bleed ? 'dress' : null, p.bleed > 0, p.bandages) : empty(BANDAGE.name))
       + PART_ORDER.map((k) => (p.parts[k] ? thing(k, PARTS[k].name, 'For a molotov', null, false, p.parts[k]) : empty(PARTS[k].name))).join('')
       + (p.throws.fire ? grab('fire', p.throws.fire) : ''),

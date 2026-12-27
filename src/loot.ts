@@ -1,11 +1,11 @@
 // Crates to open, and the circle that closes in. Plain rules, no browser code.
 // Everybody sees what is in an open crate, and whatever you leave behind is there for the next player.
-import { WEAPONS, type WeaponId } from './catalog';
+import { MOD_ORDER, WEAPONS, type ModId, type WeaponId } from './catalog';
 import { len, side, wallBetween, type Vec, type Wall } from './field';
 import type { BuyId } from './rules';
 
 export interface Crate { id: number; at: Vec; drop: boolean; items: BuyId[]; openAt: number; by: string; landAt: number; emptyAt: number; pile?: boolean; left?: Partial<Record<BuyId, Rounds>> } // pile: put down by a player, no box. left: rounds in guns somebody left.
-export interface Rounds { mag: number; reserve: number }
+export interface Rounds { mag: number; reserve: number; on?: ModId[] } // on: what is fitted to it
 // openAt, emptyAt: 0 = not yet. drop: came by parachute
 export interface Ring { at: Vec; r: number; from: { at: Vec; r: number }; to: { at: Vec; r: number }; moveAt: number; endAt: number; stage: number }
 
@@ -24,7 +24,7 @@ export function fill(drop: boolean, rnd = Math.random): BuyId[] {
   const gun = pick(drop ? BEST : GUNS, rnd), out: BuyId[] = [];
   if (drop || rnd() < 0.45) out.push(`gun:${gun}`, `ammo:${gun}`); else out.push('ammo:pistol');
   if (drop) out.push('armor:heavy', pick<BuyId>([['power:damage', 1], ['power:shield', 1], ['power:radar', 1]], rnd));
-  const extra: [BuyId, number][] = [['bandage', 5], ['armor:light', 3], ['throw:frag', 3], ['throw:flash', 3], ['ammo:pistol', 2], ['part:fluid', 1], ['part:bottle', 1], ['power:rapid', 1]];
+  const extra: [BuyId, number][] = [['bandage', 5], ['armor:light', 3], ['throw:frag', 3], ['throw:flash', 3], ['throw:smoke', 3], [`mod:${MOD_ORDER[Math.floor(rnd() * MOD_ORDER.length)]}`, 5], ['ammo:pistol', 2], ['part:fluid', 1], ['part:bottle', 1], ['power:rapid', 1]];
   for (let n = drop ? 1 : 2; n > 0;) { const x = pick(extra, rnd); if (!out.includes(x)) { out.push(x); n--; } }
   return out;
 }

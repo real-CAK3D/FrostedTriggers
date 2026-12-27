@@ -1,16 +1,16 @@
 // Everything drawn over the camera picture: the weapon in your hands, flashes, empty cases and practice drones.
 import * as THREE from 'three';
-import { WEAPONS, type WeaponId, type Zone } from './catalog';
+import { type ModId, tuned, WEAPONS, type WeaponId, type Zone } from './catalog';
 import type { Camera } from './camera';
 import { Effects, wallMesh, type Flip } from './effects';
-import { from as shifted, THROWN, type Kind, type Vec, type Wall } from './field';
+import { from as shifted, SMOKE, smokeSize, through, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, HIGH, place, whereAt, type Flight } from './flight';
 import { pictureOf } from './bag';
 import { buildCrate, dropCrate, type Box } from './crate3d';
 import { themeOf } from './map';
 import type { Crate, Ring } from './loot';
 import { Reality } from './real';
-import { buildDrone, type DroneKind, buildThrown, caseMaterial, loadGun, loadThrown, type Gun } from './guns3d';
+import { buildDrone, type DroneKind, buildKit, buildThrown, caseMaterial, type Kit, loadGun, loadThrown, type Gun } from './guns3d';
 
 const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
 
@@ -47,7 +47,7 @@ function dangerRing(color: number, radius: number) {
   g.scale.set(radius, 1, radius);
   return g;
 }
-interface Grenade { kind: Kind; burning: number; spawn: number; flames: { f: Flip; tall: number }[]; from: Vec; path: Flight; t0: number; last: number; bounced: number; tumble: THREE.Vector3; body: THREE.Object3D; ring: THREE.Group; shade: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; spot: Vec; where: [number, number] }
+interface Grenade { cloud?: { s: THREE.Sprite; at: THREE.Vector3; size: number; spin: number }[]; kind: Kind; burning: number; spawn: number; flames: { f: Flip; tall: number }[]; from: Vec; path: Flight; t0: number; last: number; bounced: number; tumble: THREE.Vector3; body: THREE.Object3D; ring: THREE.Group; shade: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; spot: Vec; where: [number, number] }
 
 /** An imaginary studio: the camera picture all around, with soft lamps so edges catch the light. */
 class Room {
@@ -209,21 +209,48 @@ export class View {
     this.env = next;
   }
 
+  // ---- Attachments
+  private kits = new Map<WeaponId, Kit>();
+  private fitted: readonly ModId[] = [];
+  private tops = new Map<WeaponId, number>();
+  /** Puts these attachments on the gun in your hands. Cheap to call again with the same ones. */
+  setKit(id: WeaponId, on: readonly ModId[]) {
+    if (id !== this.held) return; this.fitted = on;
+    const g = this.guns.get(id), had = this.kits.get(id); if (!g || (had?.key ?? '') === on.join()) return;
+    had?.group.removeFromParent(); this.kits.delete(id); if (!on.length) return;
+    const k = buildKit(g, on); g.root.add(k.group); this.kits.set(id, k);
+  }
+  clearKits() { for (const k of this.kits.values()) k.group.removeFromParent(); this.kits.clear(); this.fitted = []; }
+  /** How far to move a magazine that is stretched by `k`, so it still meets the gun. */
+  private magShift(g: Gun, k: number): number {
+    if (k === 1 || !g.mag) return 0; let top = this.tops.get(g.id);
+    if (top === undefined) { const was = g.mag.position.clone(), size = g.mag.scale.clone(); g.mag.position.set(0, 0, 0); g.mag.scale.set(1, 1, 1); g.root.updateWorldMatrix(true, true); const back = g.root.matrixWorld.clone().invert(), b = new THREE.Box3(); g.mag.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.geometry.computeBoundingBox(); b.union(m.geometry.boundingBox!.clone().applyMatrix4(back.clone().multiply(m.matrixWorld))); } }); g.mag.position.copy(was); g.mag.scale.copy(size); this.tops.set(g.id, (top = b.max.y)); }
+    return top * (1 - k);
+  }
+  private ray: THREE.Group | null = null;
+  /** The laser: a thin line from the gun to where it points, and a dot there. */
+  private runLaser(k: Kit | undefined, show: boolean) {
+    const on = !!k?.eye && show; if (this.ray) this.ray.visible = on; if (!on) return;
+    this.ray ??= (() => { const g = new THREE.Group(), red = (opacity: number) => ({ color: 0xff2a18, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }); const line = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.0009, 1, 10, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.5), new THREE.MeshBasicMaterial(red(0.55))); line.name = 'line'; const dot = new THREE.Sprite(new THREE.SpriteMaterial({ ...red(1), map: this.smoke })); dot.name = 'dot'; g.add(line, dot); this.hands.add(g); return g; })();
+    this.holder.updateMatrixWorld(true); const from = k!.eye!.getWorldPosition(new THREE.Vector3()), to = new THREE.Vector3(Math.tan(this.kickX), Math.tan(this.kick), -1).multiplyScalar(9), line = this.ray.getObjectByName('line')!, dot = this.ray.getObjectByName('dot')!;
+    line.position.copy(from); line.lookAt(to); line.scale.z = from.distanceTo(to); dot.position.copy(to); dot.scale.setScalar(0.24 + Math.random() * 0.02);
+  }
+
   fire() {
-    const g = this.guns.get(this.held), w = WEAPONS[this.held];
+    const g = this.guns.get(this.held), w = tuned(this.held, this.fitted), kit = this.kits.get(this.held), muzzle = kit?.muzzle ?? g?.muzzle ?? new THREE.Vector3();
     this.shotAge = 0;
     if (!g) return;
     this.back = Math.min(1.6, this.back + 0.5 + w.recoil * 9);
     this.up = Math.min(2, this.up + 0.4 + w.recoil * 12);
     this.kick += w.recoil * (this.aiming ? 0.6 : 1);
     this.kickX += (Math.random() - 0.5) * w.recoil * 0.7;
-    this.flash.position.copy(g.muzzle);
+    this.flash.position.copy(muzzle);
     this.flash.material.rotation = Math.random() * 6;
     this.flash.scale.setScalar(0.09 + w.recoil * 2.6 + Math.random() * 0.06);
-    this.flashLight.position.copy(g.muzzle); this.flashLight.position.y += 0.05;
+    this.flashLight.position.copy(muzzle); this.flashLight.position.y += 0.05;
     this.ejectCase(g, g.fit.delay * 1000 + (g.fit.delay ? 120 : 0));
     // A little smoke curls off the barrel.
-    const at = g.muzzle.clone().applyMatrix4(this.holder.matrixWorld);
+    const at = muzzle.clone().applyMatrix4(this.holder.matrixWorld);
     for (let i = 0; i < (g.id === 'shotgun' || g.id === 'sniper' ? 4 : 1); i++) this.puff(at, this.smoke, 0.03 + w.recoil * 0.6, 0.5 + Math.random() * 0.5, 0.16, false, new THREE.Vector3((Math.random() - 0.5) * 0.1, 0.06 + Math.random() * 0.08, -0.25 - Math.random() * 0.3), 0xb9b6ae, this.hands, 0.3);
   }
   private ejectCase(g: Gun, delay: number) {
@@ -250,7 +277,7 @@ export class View {
   /** 1 = steady. Moving, wounds and a heavy load all raise it. */
   unsteady = 1;
   lowered = false; // both hands busy with a dressing
-  spreadOf(id: WeaponId) { const w = WEAPONS[id]; const u = this.unsteady + this.rattled * 0.9; return (this.aiming ? w.adsSpread : w.spread) * u + (u - 1) * 0.006; }
+  spreadOf(id: WeaponId) { const w = tuned(id, id === this.held ? this.fitted : undefined); const u = this.unsteady + this.rattled * 0.9; return (this.aiming ? w.adsSpread : w.spread) * u + (u - 1) * 0.006; }
   /** Where a shot goes, in radians right and up from the middle of the picture. */
   shotOffsets(id: WeaponId): { x: number; y: number }[] {
     const w = WEAPONS[id], s = this.spreadOf(id);
@@ -392,7 +419,7 @@ export class View {
   /** `at`: where the thrower stood, in metres east and north of where you were then. */
   addGrenade(n: number, kind: Kind, at: [number, number], path: Flight, me: [number, number]) {
     this.dropGrenade(n);
-    const body = buildThrown(kind), ring = dangerRing(kind === 'flash' ? 0xfff2c0 : 0xff2a14, THROWN[kind].radius), shade = this.fx.shadow();
+    const body = buildThrown(kind), ring = dangerRing(kind === 'flash' ? 0xfff2c0 : kind === 'smoke' ? 0xc5d5de : 0xff2a14, THROWN[kind].radius), shade = this.fx.shadow();
     if (kind === 'fire') { const f = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flash.material.map, blending: THREE.AdditiveBlending, depthWrite: false })); f.scale.setScalar(0.3); f.position.y = 0.2; body.add(f); }
     this.fx.site.add(body, ring, shade);
     const from: Vec = [at[0] + me[0], at[1] + me[1]], end = place(path, kind, path.boom);
@@ -404,7 +431,7 @@ export class View {
     let near: ReturnType<View['runGrenades']> = null;
     for (const [n, g] of this.grenades) {
       const t = (performance.now() - g.t0) / 1000, dt = Math.min(0.1, t - g.last); g.last = t;
-      if (g.burning ? performance.now() - g.burning > THROWN.fire.burnMs : t > g.path.boom + 3) { this.dropGrenade(n); continue; }
+      if (g.burning ? performance.now() - g.burning > THROWN[g.kind].burnMs : t > g.path.boom + 3) { this.dropGrenade(n); continue; }
       const p = place(g.path, g.kind, Math.min(t, g.path.boom)), was = g.body.position.clone();
       g.body.position.set(g.from[0] + p.x, Math.max(0.05, p.z), -(g.from[1] + p.y));
       while (g.path.hits[g.bounced] && g.path.hits[g.bounced].t <= t) {
@@ -418,6 +445,7 @@ export class View {
       g.shade.position.set(g.body.position.x, 0.015, g.body.position.z); g.shade.scale.setScalar(0.16 + p.z * 0.22); g.shade.material.opacity = 0.8 / (1 + p.z * 1.3);
       const x = g.spot[0] - me[0], y = g.spot[1] - me[1], metres = Math.hypot(x, y);
       g.where = [x, y];
+      if (g.kind === 'smoke') { if (g.burning) { g.ring.visible = false; this.billow(g, dt); } else g.ring.children.forEach((c) => (((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = c.name === 'fill' ? 0.1 : 0.4)); continue; } // nothing to run from
       if (g.burning) this.burn(g);
       const pulse = 0.35 + 0.35 * Math.abs(Math.sin(t * (t > g.path.boom - 2 ? 11 : 5)));
       g.ring.children.forEach((c) => (((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = pulse * (g.burning ? 0.4 : 1) * (c.name === 'fill' ? 0.4 : 1)));
@@ -425,7 +453,7 @@ export class View {
     }
     return near;
   }
-  private dropGrenade(n: number) { const g = this.grenades.get(n); if (g) { for (const f of g.flames) this.fx.drop(f.f); g.body.removeFromParent(); g.ring.removeFromParent(); g.shade.removeFromParent(); g.shade.material.dispose(); this.grenades.delete(n); } }
+  private dropGrenade(n: number) { const g = this.grenades.get(n); if (g) { for (const p of g.cloud ?? []) { p.s.removeFromParent(); p.s.material.dispose(); } for (const f of g.flames) this.fx.drop(f.f); g.body.removeFromParent(); g.ring.removeFromParent(); g.shade.removeFromParent(); g.shade.material.dispose(); this.grenades.delete(n); } }
   /** Returns how far away it went off, or null if this phone wasn't following it. */
   explode(n: number): number | null {
     const g = this.grenades.get(n);
@@ -433,6 +461,7 @@ export class View {
     this.site();
     const metres = Math.hypot(...g.where), at = new THREE.Vector3(g.spot[0], 0.5, -g.spot[1]), fire = this.flash.material.map!, stage = this.fx.site;
     const pushAll = (power: number) => { for (const [id, d] of this.drones) { const off = d.obj.position.clone().sub(this.fx.site.localToWorld(at.clone())), far = off.length(); if (far < 9) this.knock(id, off.normalize().setY(0.5), (power * (9 - far)) / 9); } };
+    if (g.kind === 'smoke') { g.burning = performance.now(); for (let i = 0; i < 10; i++) this.puff(at.clone().setY(0.15), this.smoke, 0.4, 0.9, 2.4, false, new THREE.Vector3((Math.random() - 0.5) * 3, Math.random() * 1.6, (Math.random() - 0.5) * 3), 0xdfe4e6, stage, 0.6); return metres; }
     if (g.kind === 'fire') { g.burning = performance.now(); g.body.visible = g.shade.visible = false; this.fx.flare(at, 40, 6); this.fx.shine(at, 40, true); this.fx.flip('boom', at.clone().setY(0), 3.4, { fps: 36, life: 1.7 }); return metres; }
     this.dropGrenade(n);
     if (g.kind === 'flash') {
@@ -448,6 +477,22 @@ export class View {
     this.shake = Math.max(this.shake, Math.min(1, 7 / (metres + 3)));
     return metres;
   }
+  /** Thick smoke pouring out, filling a dome, churning, then thinning away. */
+  private billow(g: Grenade, dt: number) {
+    const ms = performance.now() - g.burning, r = THROWN.smoke.radius, k = smokeSize(ms), n = this.battery ? 16 : 34, [x, y] = g.spot;
+    g.cloud ??= Array.from({ length: n }, (_, i) => { const a = i * 2.39996, d = Math.sqrt((i + 0.5) / n) * r * 0.82, up = 0.35 + Math.random() * 2.1 * (1 - (d / r) ** 2 * 0.6), shade = 0.4 + up * 0.17 + Math.random() * 0.16, s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.smoke, color: new THREE.Color(shade, shade * 1.015, shade * 1.03), transparent: true, opacity: 0, depthWrite: false, rotation: Math.random() * 6 })); this.fx.site.add(s); return { s, at: new THREE.Vector3(Math.cos(a) * d, up, Math.sin(a) * d), size: 2.3 + Math.random() * 1.3, spin: (Math.random() - 0.5) * 0.35 }; });
+    const fade = Math.min(1, Math.max(0, THROWN.smoke.burnMs - ms) / SMOKE.fadeMs), spread = Math.min(1, 0.25 + (0.75 * ms) / SMOKE.growMs), t = ms / 1000;
+    g.cloud.forEach((p, i) => {
+      p.s.position.set(x + p.at.x * spread + Math.sin(t * 0.5 + i) * 0.25, p.at.y * (0.4 + spread * 0.6) + (1 - fade) * 0.8 + Math.sin(t * 0.7 + i * 2) * 0.1, -y + p.at.z * spread + Math.cos(t * 0.45 + i) * 0.25);
+      p.s.scale.setScalar(p.size * (0.3 + spread * 0.7) * (1 + (1 - fade) * 0.4)); p.s.material.rotation += p.spin * dt;
+      const near = Math.hypot(p.s.position.x - this.me[0], p.s.position.z + this.me[1]); // the haze takes over right in front of your eyes, and saves drawing huge pictures
+      p.s.material.opacity = Math.min(1, ms / 250) * fade * 0.85 * THREE.MathUtils.smoothstep(near, 0.5, 1.8); p.s.visible = p.s.material.opacity > 0.01 && k > 0;
+    });
+  }
+  /** How thick the smoke is where you stand, 0 to 1. */
+  haze(): number { let h = 0; for (const g of this.grenades.values()) if (g.kind === 'smoke' && g.burning) { const ms = performance.now() - g.burning; h = Math.max(h, THREE.MathUtils.clamp((THROWN.smoke.radius * Math.min(1, 0.25 + (0.75 * ms) / SMOKE.growMs) - Math.hypot(...g.where)) / 1.3, 0, 1) * Math.min(1, Math.max(0, THROWN.smoke.burnMs - ms) / SMOKE.fadeMs)); } return h; }
+  /** Is there too much smoke to see something this many metres east and north of you? */
+  smoked(to: Vec): boolean { let n = 0; for (const g of this.grenades.values()) if (g.kind === 'smoke' && g.burning) n += through([0, 0], to, g.where, THROWN.smoke.radius * smokeSize(performance.now() - g.burning)); return n > SMOKE.thick; }
   /** A patch of real-looking fire on the ground, with embers and dark smoke above. */
   private burn(g: Grenade) {
     const now = performance.now(), r = THROWN.fire.radius, size = Math.min(1, (now - g.burning) / 450) * Math.min(1, Math.max(0, THROWN.fire.burnMs - now + g.burning) / 900), [x, y] = g.spot, n = this.battery ? 7 : 12;
@@ -475,7 +520,7 @@ export class View {
     for (const c of all) {
       let b = this.crates.get(c.id);
       if (!b) { b = buildCrate(c.drop); b.obj.rotation.y = c.id * 2.4; this.fx.site.add(b.obj); this.crates.set(c.id, b); if (c.pile) { b.goods.position.y = 0.01; b.glow.position.y = 0; for (const o of b.obj.children) o.visible = o === b.goods || o === b.glow; } }
-      for (const it of c.items) if (!b.goods.children.some((o) => o.name === it)) this.addGood(b, it);
+      for (const it of c.items) if (!b.goods.children.some((o) => o.name === it)) this.addGood(b, it, c.left?.[it]?.on);
       const left = Math.max(0, c.landAt - now) / 1000, up = left * 1.6;
       b.obj.position.set(spot[0] + c.at[0], up, -(spot[1] + c.at[1]));
       if (left > 0) { b.obj.rotation.z = Math.sin(now / 700) * 0.07; b.obj.position.x += Math.sin(now / 1100) * up * 0.05; } else b.obj.rotation.z = 0;
@@ -487,10 +532,10 @@ export class View {
     }
   }
   /** Shows one thing in a crate or on the ground: guns as they are, small things as a standing picture. */
-  private addGood(b: Box, it: string) {
+  private addGood(b: Box, it: string, on?: readonly ModId[]) {
     const [k, w] = it.split(':'), g = k === 'gun' ? this.guns.get(w as WeaponId) : undefined, n = b.goods.children.length;
     if (g) {
-      const o = g.root.clone(true); o.visible = true; o.position.set(0, 0.02, (n % 3) * 0.09 - 0.05); o.rotation.set(0, Math.PI / 2, Math.PI / 2 - 0.35); o.traverse((x) => { if (x.name === 'reticle') x.visible = false; });
+      const o = g.root.clone(true); o.getObjectByName('kit')?.removeFromParent(); if (on?.length) o.add(buildKit(g, on).group); o.visible = true; o.position.set(0, 0.02, (n % 3) * 0.09 - 0.05); o.rotation.set(0, Math.PI / 2, Math.PI / 2 - 0.35); o.traverse((x) => { if (x.name === 'reticle') x.visible = false; });
       const f = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()); o.scale.multiplyScalar(Math.min(1, 0.74 / Math.max(f.x, 0.01))); o.name = it; b.goods.add(o); return;
     }
     const src = pictureOf(it); if (!src) return;
@@ -591,7 +636,7 @@ export class View {
   frame() {
     const now = performance.now(), dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now; const ar = this.real.on; this.runAir(dt, now);
-    const g = this.guns.get(this.held), w = WEAPONS[this.held];
+    const g = this.guns.get(this.held), w = tuned(this.held, this.fitted), kit = this.kits.get(this.held);
 
     // Aiming, recoil and settling back.
     const heft = WEAPONS[this.held].kg; // heavy guns come up slower
@@ -619,8 +664,8 @@ export class View {
     }
     if (g) {
     this.holder.position.set(
-      THREE.MathUtils.lerp(g.fit.hip[0] * side, -(g.fit.sightX ?? 0), a) + Math.sin(t * 0.9) * breath + this.lag.x * 0.12,
-      THREE.MathUtils.lerp(g.fit.hip[1], -g.fit.sight, a) + Math.sin(t * 1.7) * breath - this.lag.y * 0.12 - this.raise * 0.22,
+      THREE.MathUtils.lerp(g.fit.hip[0] * side, kit?.dot ? 0 : -(g.fit.sightX ?? 0), a) + Math.sin(t * 0.9) * breath + this.lag.x * 0.12,
+      THREE.MathUtils.lerp(g.fit.hip[1], -(kit?.sight ?? g.fit.sight), a) + Math.sin(t * 1.7) * breath - this.lag.y * 0.12 - this.raise * 0.22,
       THREE.MathUtils.lerp(g.fit.hip[2], g.fit.ads, a) + this.back * 0.035,
     );
     this.holder.rotation.set(this.up * 0.055 * (1 - a * 0.7) - this.raise * 0.7 - this.lag.y * 0.5, (0.07 + (1 - side) * 0.08) * (1 - a) + this.lag.x * 0.6, -this.lag.x * 0.5);
@@ -636,8 +681,8 @@ export class View {
       this.holder.rotation.set(0.05, Math.PI / 2 - 0.12 + Math.sin(t * 0.5) * 0.26, 0);
       this.holder.position.set((r.left + r.width / 2 - innerWidth / 2) * unit, (innerHeight / 2 - r.top - r.height / 2) * unit, -z).sub(span.mid.clone().applyEuler(this.holder.rotation));
     }
-    const { slide, mag, handle, cover } = g, f = g.fit;
-    slide?.position.set(0, 0, 0); handle?.position.set(0, 0, 0); mag?.position.set(0, 0, 0);
+    const { slide, mag, handle, cover } = g, f = g.fit, long = kit?.big ?? 1, low = this.magShift(g, long); if (mag) mag.scale.y = long;
+    slide?.position.set(0, 0, 0); handle?.position.set(0, 0, 0); mag?.position.set(0, low, 0);
     if (cover) cover.rotation.x = 0;
     if (mag) mag.visible = g.id !== 'shotgun'; // loose shells only show while loading
 
@@ -658,17 +703,18 @@ export class View {
         mag.visible = k < 0.82; mag.position.set(0, -0.05 * (1 - Math.min(1, n / 0.45)) + 0.022 * push, -0.07 * push);
       } else if (mag) {
         const late = cover ? 0.14 : 0, out = Math.pow(THREE.MathUtils.clamp((k - 0.1 - late) / 0.2, 0, 1), 2), back = THREE.MathUtils.smoothstep(k, 0.42 + late, 0.6 + late), away = k < 0.42 + late ? out : 1 - back;
-        mag.position.set(f.drop[0] * away, f.drop[1] * away, f.drop[2] * away);
+        mag.position.set(f.drop[0] * away, f.drop[1] * away + low, f.drop[2] * away);
       }
       if (cover) cover.rotation.x = 0.95 * THREE.MathUtils.smoothstep(k, 0.1, 0.2) * (1 - THREE.MathUtils.smoothstep(k, 0.78, 0.86));
       const rack = swing(cover ? 0.87 : 0.72, cover ? 0.98 : 0.9) * f.travel;
       if (handle) handle.position.z = rack;
       if (slide) slide.position.z = Math.max(slide.position.z, rack);
     }
-    g.root.children.forEach((o) => { if (o.name === 'reticle') o.visible = a > 0.6; });
+    g.root.children.forEach((o) => { if (o.name === 'reticle') o.visible = a > 0.6; }); if (kit?.dot) kit.dot.visible = a > 0.5;
+    this.runLaser(kit, this.showGun && !this.onHome && !reloading && !this.lowered && this.raise < 0.25 && !this.scoped);
 
     const lit = this.shotAge < 0.045;
-    this.flash.visible = lit; this.flashLight.intensity = lit ? 2.5 : 0;
+    this.flash.visible = lit && !kit?.quiet; this.flashLight.intensity = this.flash.visible ? 2.5 : 0;
     }
     // Match the weapon's lighting to the room the camera sees.
     this.r.toneMappingExposure += (0.45 + this.cam.brightness * 1.25 - this.r.toneMappingExposure) * ease(2, dt);

@@ -15,15 +15,26 @@ export interface Where {
   fine?: boolean; // real AR tracking: right to within centimetres
   sees: { id: string; yaw: number; metres: number }[]; // players on camera right now
 }
-export type Kind = 'frag' | 'flash' | 'fire';
+export type Kind = 'frag' | 'flash' | 'smoke' | 'fire';
+export const BELT = ['frag', 'flash', 'smoke'] as const; // what hangs on the belt
 export const THROW = { speed: 14, height: 1.5, lift: 0.35, belt: 2, made: 3 }; // belt: frags and flashbangs together. made: molotovs
 export const THROWN: Record<Kind, { name: string; short: string; blurb: string; price: number; kg: number; start: number; fuseMs: number; radius: number; damage: number; burnMs: number }> = {
   frag: { name: 'Frag grenade', short: 'Frag', blurb: 'Goes off about 2 seconds after it lands. Deadly up close.', price: 90, kg: 0.4, start: 1, fuseMs: 2200, radius: 6, damage: 115, burnMs: 0 },
   flash: { name: 'Flashbang', short: 'Flash', blurb: 'Blinds and deafens. Looking away helps.', price: 60, kg: 0.25, start: 1, fuseMs: 900, radius: 9, damage: 0, burnMs: 0 },
+  smoke: { name: 'Smoke grenade', short: 'Smoke', blurb: 'A thick cloud for 15 seconds. Nobody can see through it, but bullets go through.', price: 50, kg: 0.35, start: 0, fuseMs: 900, radius: 3.6, damage: 0, burnMs: 15000 },
   fire: { name: 'Molotov', short: 'Molotov', blurb: 'Bursts where it lands and burns for 7 seconds.', price: 0, kg: 0.75, start: 0, fuseMs: 0, radius: 3.2, damage: 13, burnMs: 7000 },
 };
 export const KINDS = Object.keys(THROWN) as Kind[];
 const BURN_EVERY = 500; // fire does its damage this often
+export const SMOKE = { growMs: 2200, fadeMs: 3500, thick: 1.2 }; // thick: metres of smoke you can't see through
+/** How big a cloud is, as a share of its full size, this long after it burst. */
+export const smokeSize = (ms: number) => (ms < 0 ? 0 : Math.min(1, 0.25 + (0.75 * ms) / SMOKE.growMs) * Math.min(1, Math.max(0, THROWN.smoke.burnMs - ms) / SMOKE.fadeMs));
+/** How many metres of the line from a to b are inside a round cloud. */
+export function through(a: Vec, b: Vec, at: Vec, r: number): number {
+  const d: Vec = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(d[0], d[1]); if (l < 0.01 || r <= 0) return 0;
+  const k = ((at[0] - a[0]) * d[0] + (at[1] - a[1]) * d[1]) / l, off = Math.hypot(a[0] + (d[0] / l) * k - at[0], a[1] + (d[1] / l) * k - at[1]); if (off >= r) return 0;
+  const h = Math.sqrt(r * r - off * off); return Math.max(0, Math.min(l, k + h) - Math.max(0, k - h));
+}
 
 export const along = (yaw: number, d: number): Vec => [-Math.sin(yaw) * d, Math.cos(yaw) * d];
 const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1]];

@@ -55,9 +55,9 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     m.now = lastSent;
     // Outfits don't change mid-match, so leave them out to keep messages small.
     const slim = m.phase !== 'live' ? m : { ...m, players: Object.fromEntries(Object.entries(m.players).map(([k, p]) => [k, { ...p, look: null }])) };
-    const msg: ToPlayer = { t: 'state', m: slim, e: queue };
-    queue = [];
-    for (const c of links.values()) if (c.open) c.send(msg);
+    const e = queue, secret = e.some((x) => x.t === 'ping'); queue = [];
+    // What a team points out is only sent to that team.
+    for (const [id, c] of links) if (c.open) c.send({ t: 'state', m: slim, e: secret ? e.filter((x) => x.t !== 'ping' || x.rel[id]) : e } satisfies ToPlayer);
   };
   // Pictures only go to the player that phone just knocked out, or to someone out of lives who is watching it.
   const owed = new Map<string, number>(); // "shooter|victim" -> until when
@@ -87,10 +87,17 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
 
   const heard = new Map<string, number>(); // when each phone last spoke, so locked phones drop out
   const field = new Field();
+  const pinged = new Map<string, number>();
   const handle = (id: string, a: Action) => {
     if (a.t === 'where') { field.report(id, a, now()); return; } // frequent, so don't answer each one
     const ids = Object.keys(m.players);
     if (a.t === 'throw') { if (useThrow(m, id, a.kind, now())) apply([field.toss(a.kind, id, a.yaw, a.launch, ids, now())]); return; }
+    if (a.t === 'ping') { // for your own team only, and not too many
+      const off = a.off, p = m.players[id], ok = Array.isArray(a.off) && a.off.length === 2 && a.off.every((n) => Number.isFinite(n) && Math.abs(n) < 200);
+      if (!p || p.dead || !ok || !['go', 'foe', 'crate'].includes(a.kind) || m.phase !== 'live' || (m.mode !== 'teams' && !m.still) || now() - (pinged.get(id) ?? -1e9) < 600) return;
+      pinged.set(id, now()); const seen = field.seenBy(id, m.still ? [id] : ids.filter((q) => m.players[q].team === p.team), now());
+      apply([{ t: 'ping', from: id, kind: a.kind, rel: Object.fromEntries(Object.entries(seen).map(([q, v]) => [q, [Math.round((v[0] + off[0]) * 100) / 100, Math.round((v[1] + off[1]) * 100) / 100] as Vec])) }]); return;
+    }
     if (a.t === 'place') {
       // Before the match the host can move the zone, and then everyone marks it again. During it, only a phone that lost its place may.
       if (m.phase === 'lobby') { if (id === 'p1' && a.fresh) { field.unmark(); m.walls = []; m.corner = null; m.useWalls = false; m.facing = null; for (const p of Object.values(m.players)) p.placed = false; if (land) apply([{ t: 'land', land: null }]); } } else if (m.phase !== 'live' || field.marked(id)) return;

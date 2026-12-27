@@ -240,3 +240,11 @@ body.looting #left, body.looting #right, body.looting #cross { display: none; }
 #onair { padding: 3px 10px 3px 8px; border-radius: 3px; background: var(--blaze); color: var(--ink); font-weight: 700; text-shadow: none; } #onair::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; background: var(--ink); animation: onair .5s steps(2) infinite; } @keyframes onair { 50% { opacity: .2; } } @media (prefers-reduced-motion: reduce) { #onair::before { animation: none; } }
 #bagdrop { grid-column: 1 / -1; padding: 0 12px 10px; } #bagdrop .chips { flex-wrap: wrap; } #loot .gear.trade { box-shadow: inset 0 3px 8px rgba(0, 0, 0, .4), 0 0 0 2px var(--blaze); } #loot .gear.trade small { color: #ffc79f; }
 #bagdrop { padding: 8px 12px 12px; border-radius: 8px; background: var(--cloth); } #bagdrop h3 { margin: 0 0 6px; } #bagdrop .chips button { background: var(--dark); }
+
+/* Pings, smoke and attachments */
+#haze { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(circle at 30% 40%, #c9cfd1, transparent 60%), radial-gradient(circle at 75% 65%, #b3babd, transparent 55%), #bcc3c6; }
+#pings i { position: absolute; left: 0; top: 0; width: max-content; font-style: normal; font-size: 17px; line-height: 1.1; font-weight: 600; text-align: center; color: #fff; will-change: transform; } #pings svg { display: block; width: 30px; height: 30px; margin: 0 auto 2px; overflow: visible; } #pings path { stroke: #13212a; stroke-width: 2; stroke-linejoin: round; } #pings small { display: block; font-size: 16px; font-weight: 500; }
+#hud #left #shopbtn { padding-inline: 8px; line-height: 1.05; }
+body.watching #pings, body.replaying #pings { display: none; }
+#kit { grid-column: 1 / -1; padding: 8px 12px 12px; border-radius: 8px; background: var(--cloth); } #kit h3 { margin: 0 0 6px; } #bagkit { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+.set.tunes .pick { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); } .set.tunes button { min-height: 48px; }

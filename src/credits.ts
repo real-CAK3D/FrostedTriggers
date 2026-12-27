@@ -28,4 +28,5 @@ export const credits = () => `<h2>Credits</h2>
   <ul class="list">${MODELS.map(([name, title, artist, page]) => `<li><span>${name}<small>${link(page, title)} by ${artist}</small></span></li>`).join('')}</ul>
   <p>The sounds are real recordings, shared under ${link('https://creativecommons.org/publicdomain/zero/1.0/', 'CC0')}.</p>
   <ul class="list">${SOUNDS.map(([what, who, page]) => `<li><span>${what}<small>${link(page, who)}</small></span></li>`).join('')}</ul>
+  <p>The music was written for this game.</p>
   <div class="actions"><button class="big" data-act="credits">Back</button></div>`;

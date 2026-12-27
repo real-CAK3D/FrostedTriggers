@@ -50,6 +50,32 @@ export const WEAPONS: Record<WeaponId, Weapon> = {
 };
 export const WEAPON_ORDER: WeaponId[] = ['pistol', 'smg', 'rifle', 'shotgun', 'sniper', 'lmg'];
 
+/** Things that fit on a gun. One in each place: a gun can't have a grip and a laser together. */
+export const MODS = {
+  dot: { name: 'Red dot', blurb: 'Steadier aim', place: 'sight', price: 70, kg: 0.1, fits: ['pistol', 'smg', 'shotgun', 'lmg'] },
+  quiet: { name: 'Silencer', blurb: 'Quiet, no flash, a bit weaker', place: 'barrel', price: 110, kg: 0.35, fits: ['pistol', 'smg', 'rifle', 'sniper'] },
+  grip: { name: 'Foregrip', blurb: 'Kicks less', place: 'under', price: 60, kg: 0.15, fits: ['smg', 'rifle', 'shotgun', 'lmg'] },
+  laser: { name: 'Laser', blurb: 'Tighter shots from the hip', place: 'under', price: 80, kg: 0.12, fits: ['pistol', 'smg', 'rifle', 'shotgun'] },
+  big: { name: 'Big magazine', blurb: 'Half as many rounds again', place: 'mag', price: 90, kg: 0.2, fits: ['pistol', 'smg', 'rifle', 'sniper'] },
+} as const;
+export type ModId = keyof typeof MODS;
+export const MOD_ORDER = Object.keys(MODS) as ModId[];
+export const SPARE_MODS = 4; // how many you can carry that are not on a gun
+export const fitsOn = (m: ModId, w: WeaponId) => (MODS[m].fits as readonly string[]).includes(w);
+const tunedUp = new Map<string, Weapon>();
+/** A gun's numbers with what is fitted to it. */
+export function tuned(id: WeaponId, on?: readonly ModId[]): Weapon {
+  const w = WEAPONS[id]; if (!on?.length) return w;
+  const key = `${id} ${[...on].sort().join()}`, had = tunedUp.get(key); if (had) return had;
+  const t = { ...w }, has = (m: ModId) => on.includes(m);
+  if (has('dot')) { t.adsSpread *= 0.55; t.zoom += 0.25; }
+  if (has('quiet')) { t.damage *= 0.9; t.recoil *= 0.9; }
+  if (has('grip')) { t.recoil *= 0.6; t.spread *= 0.88; }
+  if (has('laser')) t.spread *= 0.6;
+  if (has('big')) { t.mag = Math.ceil(w.mag * 1.5); t.reloadMs *= 1.1; }
+  tunedUp.set(key, t); return t;
+}
+
 export type PowerId = 'rapid' | 'damage' | 'shield' | 'radar';
 export const POWERS: Record<PowerId, { name: string; blurb: string; price: number; ms: number }> = {
   rapid: { name: 'Quick hands', blurb: 'Reload twice as fast', price: 120, ms: 45000 },

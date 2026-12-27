@@ -1,5 +1,6 @@
 // Maps you make: where crates, supply drops and walls go, and how far the play area reaches. Plain rules, no browser code.
 import type { Vec, Wall } from './field';
+import { MOD_ORDER } from './catalog';
 import { fill } from './loot';
 import type { BuyId } from './rules';
 
@@ -8,7 +9,7 @@ export const SIZE = { min: 10, max: 150, step: 5, start: 40 }; // feet from the 
 export const MOST = { things: 24, walls: 40, maps: 12 };
 export const THINGS = {
   mix: { name: 'Surprise', tint: '#c99a5b' }, guns: { name: 'Guns', tint: '#e2574c' }, ammo: { name: 'Ammo', tint: '#e6c229' }, medic: { name: 'Bandages', tint: '#ffffff' },
-  armor: { name: 'Armor', tint: '#7fb4d8' }, boom: { name: 'Throwables', tint: '#7da453' }, drop: { name: 'Supply drop', tint: '#ff6a13' },
+  armor: { name: 'Armor', tint: '#7fb4d8' }, boom: { name: 'Throwables', tint: '#7da453' }, mods: { name: 'Attachments', tint: '#b79be0' }, drop: { name: 'Supply drop', tint: '#ff6a13' },
 } as const;
 export type Thing = keyof typeof THINGS;
 export interface Placed { at: Vec; kind: Thing }
@@ -22,7 +23,8 @@ export function contents(kind: Thing, rnd = Math.random): BuyId[] {
   if (kind === 'ammo') return ['ammo:pistol', 'ammo:smg', 'ammo:shotgun', 'ammo:rifle', any<BuyId>(['ammo:sniper', 'ammo:lmg'])];
   if (kind === 'medic') return ['bandage', 'bandage', 'bandage'];
   if (kind === 'armor') return ['armor:light', 'armor:heavy'];
-  if (kind === 'boom') return ['throw:frag', 'throw:flash', 'part:bottle', 'part:rag', 'part:fluid'];
+  if (kind === 'boom') return ['throw:frag', 'throw:flash', 'throw:smoke', 'part:bottle', 'part:rag', 'part:fluid'];
+  if (kind === 'mods') { const all = [...MOD_ORDER]; return Array.from({ length: 3 }, (): BuyId => `mod:${all.splice(Math.floor(rnd() * all.length), 1)[0]}`); }
   return fill(kind === 'drop', rnd);
 }
 const spin = (p: Vec, a: number): Vec => [p[0] * Math.cos(a) - p[1] * Math.sin(a), p[0] * Math.sin(a) + p[1] * Math.cos(a)].map((n) => Math.round(n * 1000) / 1000) as Vec;

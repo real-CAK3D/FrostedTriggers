@@ -197,7 +197,7 @@ describe('levels and weight', () => {
 describe('bag and belt', () => {
   it('starts with one of each on the belt, and holds two in any mix', () => {
     const m = game(), a = m.players.a; a.points = 1000;
-    expect(a.throws).toEqual({ frag: 1, flash: 1, fire: 0 });
+    expect(a.throws).toEqual({ frag: 1, flash: 1, smoke: 0, fire: 0 });
     expect(cantBuy(a, 'throw:frag', 0)).toBe('Belt full');
     a.throws.flash = 0; act(m, 'a', { t: 'buy', item: 'throw:frag' }, 5000);
     expect(a.throws.frag).toBe(2); expect(cantBuy(a, 'throw:flash', 0)).toBe('Belt full');
