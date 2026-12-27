@@ -27,12 +27,15 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 
 Phones only allow the camera on `https://` addresses (or `localhost`), so put `dist/` on any HTTPS host to play.
 
-On a computer: move the mouse to look, click to shoot, right-click to aim, R reload, B shop, Q switch weapon, G throw, F grab the next grenade, WASD to walk, I bag, H bandage.
+On a computer: move the mouse to look, click to shoot, right-click to aim, R reload, B shop, Q switch weapon, G throw, F grab the next grenade, WASD to walk, I bag, H bandage, C duck.
 
 ## Rules
 
 - Shots pay by where they land: head 50, chest 25, gut 20, arm or leg 15, hand or foot 10. Each hit in a row pays 10% more, up to 50%. A tag pays 100, a headshot tag 50 on top.
 - The Bag button opens your gear while the match carries on: the belt holds two frags or flashbangs in any mix, the pouch holds spare rounds, and the bag holds bandages and molotov supplies. Grab something to throw it.
+- Duck cuts blast damage by 60% and halves a flashbang. You can stay down four seconds, can't shoot or throw while down, and it does nothing against fire.
+- A round left in the chamber makes a reload worth one extra, except for the shotgun and machine gun.
+- Realistic rules (the host picks them in the lobby, or Settings for practice): no crosshair or hit markers, 50% more damage, friendly fire, and rounds left in a dropped magazine are lost.
 - Molotovs are made, not bought: one bottle, one rag and one lighter fluid each.
 - Wounds bleed until bandaged. Lost health only comes back with a new life. Bleeding out counts as a tag for whoever caused it.
 - Three come-backs. The fourth time is final, and the last player or team standing gets a bonus.
@@ -41,6 +44,10 @@ On a computer: move the mouse to look, click to shoot, right-click to aim, R rel
 - Moving and arm or leg wounds spoil your aim. Vests cover the chest and gut only, and heavy rounds get through more.
 
 The numbers are in `src/catalog.ts` and `src/field.ts`.
+
+## Pages
+
+The home page is a frosted window painted in `src/frost.ts`. Settings, how to play and the player's record are in `src/pages.ts`; choices and totals stay on the phone (`src/settings.ts`). `public/share.jpg` is the picture shown when somebody shares the link.
 
 ## Weapon models
 

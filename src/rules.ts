@@ -1,7 +1,7 @@
 // The referee. Only the host's phone runs this; everyone else sends requests and draws the result.
 // No browser code in here, so it can be tested on its own.
 import {
-  ARMOR, ARMOR_KG, ArmorId, damageAt, LEVELS, BANDAGE, MAKE_MS, PACKS, PART_ORDER, type PartId, PARTS, PowerId, POWERS, RULES, WeaponId, WEAPONS, Zone, ZONE_ORDER, ZONES,
+  ARMOR, ARMOR_KG, ArmorId, damageAt, DUCK, LEVELS, BANDAGE, MAKE_MS, PACKS, PART_ORDER, type PartId, PARTS, PowerId, POWERS, RULES, WeaponId, WEAPONS, Zone, ZONE_ORDER, ZONES,
 } from './catalog';
 import { KINDS, THROW, THROWN, type Kind, type Vec, type Where } from './field';
 
@@ -40,6 +40,8 @@ export interface Player {
   parts: Record<PartId, number>; // for making molotovs
   busy: 'dress' | 'make'; // what their hands are doing until busyUntil
   busyUntil: number; // 0 = nothing
+  downAt: number; // when they ducked, 0 = standing
+  upAt: number; // when they last stood up
   rig: number; // how many carry upgrades
   streak: number; // hits in a row
   bestStreak: number;
@@ -51,6 +53,7 @@ export interface Player {
 export interface Match {
   phase: 'lobby' | 'live' | 'over';
   mode: 'solo' | 'teams';
+  real: boolean; // realistic rules
   minutes: number;
   endsAt: number;
   now: number; // host's clock, so phones can count down without matching clocks
@@ -67,13 +70,14 @@ export type Action =
   | { t: 'reload' }
   | { t: 'dress' }
   | { t: 'make' }
+  | { t: 'duck'; on: boolean }
   | { t: 'sell'; weapon: WeaponId }
   | { t: 'hold'; weapon: WeaponId }
   | { t: 'buy'; item: BuyId };
 export type BuyId = `gun:${WeaponId}` | `ammo:${WeaponId}` | `armor:${ArmorId}` | `power:${PowerId}` | 'bandage' | 'rig' | `throw:${Kind}` | `part:${PartId}`;
 
 export type GameEvent =
-  | { t: 'hit'; from: string; to: string; damage: number; zone: Zone; armor: boolean; out: boolean; weapon: WeaponId | Kind; points: number; streak: number; cause?: 'bleed' }
+  | { t: 'hit'; from: string; to: string; damage: number; zone: Zone; armor: boolean; out: boolean; weapon: WeaponId | Kind; points: number; streak: number; cause?: 'bleed'; ducked?: boolean }
   | { t: 'level'; id: string; level: number }
   | { t: 'dressed'; id: string }
   | { t: 'made'; id: string }
@@ -89,7 +93,7 @@ export type GameEvent =
   | { t: 'start' }
   | { t: 'over' };
 
-export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', minutes: 5, endsAt: 0, now: 0, players: {} });
+export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, minutes: 5, endsAt: 0, now: 0, players: {} });
 
 const starterGuns = (): Player['guns'] => ({ pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } });
 
@@ -97,7 +101,7 @@ function freshStats() {
   return {
     health: RULES.health, armor: 0, points: RULES.startPoints, score: 0, tags: 0, outs: 0, shots: 0, hits: 0,
     headshots: 0, guns: starterGuns(), held: 'pistol' as WeaponId, nextShotAt: 0, reloadUntil: 0, outUntil: 0,
-    safeUntil: 0, dead: false, bleed: 0, bledAt: 0, bledBy: '', hurtArm: false, hurtLeg: false, bandages: RULES.startBandages, parts: Object.fromEntries(PART_ORDER.map((k) => [k, PARTS[k].start])) as Record<PartId, number>, busy: 'dress' as Player['busy'], busyUntil: 0, rig: 0,
+    safeUntil: 0, dead: false, bleed: 0, bledAt: 0, bledBy: '', hurtArm: false, hurtLeg: false, bandages: RULES.startBandages, parts: Object.fromEntries(PART_ORDER.map((k) => [k, PARTS[k].start])) as Record<PartId, number>, busy: 'dress' as Player['busy'], busyUntil: 0, downAt: 0, upAt: 0, rig: 0,
     streak: 0, bestStreak: 0, longest: 0, zones: Object.fromEntries(ZONE_ORDER.map((z) => [z, 0])) as Record<Zone, number>, dryAt: 0, powers: {}, throws: Object.fromEntries(KINDS.map((k) => [k, THROWN[k].start])) as Record<Kind, number>, nextThrowAt: 0,
   };
 }
@@ -163,13 +167,20 @@ function pay(p: Player, points: number, events: GameEvent[]) {
 }
 export const areEnemies = (a: Player, b: Player) => a.id !== b.id && (a.team === 0 || a.team !== b.team);
 
-function finishReload(p: Player) {
-  const gun = p.guns[p.held]!;
-  const take = Math.min(WEAPONS[p.held].mag - gun.mag, gun.reserve);
-  gun.mag += take;
-  gun.reserve -= take;
+/** Leaving a round in the chamber while swapping magazines gives one extra. Realistic rules drop what was left in the old one. */
+function reloaded(p: Player, real: boolean) {
+  const w = WEAPONS[p.held], gun = p.guns[p.held]!, chamber = w.chamber && gun.mag > 0 ? 1 : 0, kept = real && p.held !== 'shotgun' ? chamber : gun.mag;
+  const take = Math.min(w.mag + chamber - kept, gun.reserve);
+  return { mag: kept + take, reserve: gun.reserve - take };
+}
+function finishReload(p: Player, real: boolean) {
+  Object.assign(p.guns[p.held]!, reloaded(p, real));
   p.reloadUntil = 0;
 }
+/** Ducking only helps once you are properly down. */
+const isDown = (p: Player, now: number) => p.downAt > 0 && now - p.downAt >= DUCK.settleMs;
+/** With realistic rules your own side can be hit too. */
+const canHit = (m: Match, a: Player, b: Player) => areEnemies(a, b) || (m.real && a.id !== b.id);
 
 /** Moves the clock: reloads finish, players come back, the match ends. */
 export function tick(m: Match, now: number): GameEvent[] {
@@ -182,7 +193,7 @@ export function tick(m: Match, now: number): GameEvent[] {
       p.health -= (p.bleed * Math.max(0, now - p.bledAt)) / 1000;
       p.bledAt = now;
       if (p.health <= 0) {
-        const by = m.players[p.bledBy], events: GameEvent[] = [], earned = by && by.id !== p.id ? RULES.tagPoints : 0;
+        const by = m.players[p.bledBy], events: GameEvent[] = [], earned = by && areEnemies(by, p) ? RULES.tagPoints : 0;
         knockOut(p, now);
         if (earned) { by.tags++; pay(by, earned, events); }
         out.push({ t: 'hit', from: by?.id ?? p.id, to: p.id, damage: 0, zone: 'chest', armor: false, out: true, weapon: 'pistol', points: earned, streak: 0, cause: 'bleed' }, ...events);
@@ -194,7 +205,8 @@ export function tick(m: Match, now: number): GameEvent[] {
       if (p.busy === 'dress') { p.bleed = 0; p.hurtArm = p.hurtLeg = false; p.bandages--; out.push({ t: 'dressed', id: p.id }); }
       else { for (const k of PART_ORDER) p.parts[k]--; p.throws.fire++; out.push({ t: 'made', id: p.id }); }
     }
-    if (p.reloadUntil && now >= p.reloadUntil) finishReload(p);
+    if (p.downAt && now - p.downAt >= DUCK.maxMs) { p.downAt = 0; p.upAt = now; }
+    if (p.reloadUntil && now >= p.reloadUntil) finishReload(p, m.real);
     if (p.outUntil && now >= p.outUntil) {
       p.outUntil = 0;
       p.health = RULES.health;
@@ -219,7 +231,7 @@ export function tick(m: Match, now: number): GameEvent[] {
 
 /** Out of health: lose a life, and everything that was wrong with you. */
 function knockOut(p: Player, now: number) {
-  p.health = 0; p.bleed = 0; p.hurtArm = p.hurtLeg = false; p.busyUntil = 0; p.reloadUntil = 0; p.powers = {}; p.streak = 0;
+  p.health = 0; p.bleed = 0; p.hurtArm = p.hurtLeg = false; p.busyUntil = 0; p.downAt = 0; p.reloadUntil = 0; p.powers = {}; p.streak = 0;
   p.outs++;
   p.dead = p.outs > RULES.lives;
   p.outUntil = p.dead ? 1e15 : now + RULES.respawnMs;
@@ -248,6 +260,11 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
     if (p.bleed && p.bandages > 0 && busy !== 'dress') { p.busy = 'dress'; p.busyUntil = now + BANDAGE.ms; p.reloadUntil = 0; }
     return [];
   }
+  if (a.t === 'duck') {
+    if (!a.on) { if (p.downAt) { p.downAt = 0; p.upAt = now; } }
+    else if (!p.downAt && now - p.upAt >= DUCK.restMs) p.downAt = now;
+    return [];
+  }
   if (a.t === 'make') {
     if (busy) return [];
     if (!canMake(p)) return refuse(p.throws.fire >= THROW.made ? 'You have enough molotovs' : 'You need a bottle, a rag and lighter fluid');
@@ -262,7 +279,10 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
   const w = WEAPONS[p.held];
   const gun = p.guns[p.held]!;
   if (a.t === 'reload') {
-    if (!p.reloadUntil && !p.busyUntil && gun.mag < w.mag && gun.reserve > 0) p.reloadUntil = now + reloadTime(p, now);
+    if (!p.reloadUntil && !p.busyUntil && gun.mag < w.mag && gun.reserve > 0) {
+      if (reloaded(p, m.real).mag <= gun.mag) return refuse('A fresh magazine would hold less');
+      p.reloadUntil = now + reloadTime(p, now);
+    }
     return [];
   }
   if (a.t === 'fire') return fire(m, p, a, now);
@@ -274,7 +294,7 @@ function fire(m: Match, p: Player, a: Extract<Action, { t: 'fire' }>, now: numbe
   const gun = p.guns[p.held]!;
   const gap = 60000 / w.rpm;
   // Messages bunch up on the network, so allow a small burst but keep the average rate honest.
-  if (a.weapon !== p.held || p.reloadUntil || p.busyUntil || gun.mag <= 0 || now < p.nextShotAt - Math.max(120, gap * 1.5)) return [];
+  if (a.weapon !== p.held || p.reloadUntil || p.busyUntil || p.downAt || gun.mag <= 0 || now < p.nextShotAt - Math.max(120, gap * 1.5)) return [];
   p.nextShotAt = Math.max(p.nextShotAt, now) + gap;
   gun.mag--;
   p.shots++;
@@ -285,11 +305,11 @@ function fire(m: Match, p: Player, a: Extract<Action, { t: 'fire' }>, now: numbe
   const byTarget = new Map<string, { raw: number; zone: Zone; metres: number }>();
   for (const pel of pellets) {
     const target = m.players[pel.targetId];
-    if (!target || !target.online || target.outUntil || target.safeUntil > now || !areEnemies(p, target)) continue;
+    if (!target || !target.online || target.outUntil || target.safeUntil > now || !canHit(m, p, target)) continue;
     if (!ZONE_ORDER.includes(pel.zone)) continue;
     const metres = Number.isFinite(pel.metres) ? Math.max(0, pel.metres) : 100;
     const sum = byTarget.get(target.id) ?? { raw: 0, zone: pel.zone, metres };
-    sum.raw += damageAt(w, pel.zone, metres);
+    sum.raw += damageAt(w, pel.zone, metres) * (m.real ? RULES.realDamage : 1);
     if (ZONES[pel.zone].points > ZONES[sum.zone].points) sum.zone = pel.zone; // a spread of pellets counts as its best one
     byTarget.set(target.id, sum);
   }
@@ -311,7 +331,7 @@ export const onBelt = (p: Player) => p.throws.frag + p.throws.flash;
 /** Takes one grenade from the player if they may throw right now. */
 export function useThrow(m: Match, id: string, kind: Kind, now: number): boolean {
   const p = m.players[id];
-  if (!p || !THROWN[kind] || m.phase !== 'live' || p.outUntil || p.throws[kind] < 1 || now < p.nextThrowAt) return false;
+  if (!p || !THROWN[kind] || m.phase !== 'live' || p.outUntil || p.downAt || p.throws[kind] < 1 || now < p.nextThrowAt) return false;
   p.throws[kind]--;
   p.nextThrowAt = now + 900;
   p.reloadUntil = 0;
@@ -328,15 +348,17 @@ export function blast(m: Match, from: string, kind: Kind, near: { id: string; me
   for (const { id, metres } of near) {
     const target = m.players[id];
     if (!target || !target.online || target.outUntil || target.safeUntil > now || metres >= k.radius) continue;
-    if (id !== from && !areEnemies(p, target)) continue;
-    if (kind === 'flash') { events.push({ t: 'flashed', from, to: id, power: 1 - (metres / k.radius) * 0.7 }); if (id !== from) pay(p, 10, events); }
-    else events.push(...hurt(p, target, kind === 'fire' ? k.damage : k.damage * (1 - metres / k.radius), 'chest', kind, now));
+    if (id !== from && !canHit(m, p, target)) continue;
+    const ducked = kind !== 'fire' && isDown(target, now); // getting low is no help against flames
+    if (kind === 'flash') { events.push({ t: 'flashed', from, to: id, power: (1 - (metres / k.radius) * 0.7) * (ducked ? DUCK.flash : 1) }); if (areEnemies(p, target)) pay(p, 10, events); }
+    else events.push(...hurt(p, target, kind === 'fire' ? k.damage : k.damage * (1 - metres / k.radius) * (ducked ? DUCK.blast : 1), 'chest', kind, now, ducked));
   }
   return events;
 }
 
-function hurt(p: Player, target: Player, raw: number, zone: Zone, weapon: WeaponId | Kind, now: number): GameEvent[] {
-  const self = p.id === target.id, gun = weapon in WEAPONS ? WEAPONS[weapon as WeaponId] : null, z = ZONES[zone];
+function hurt(p: Player, target: Player, raw: number, zone: Zone, weapon: WeaponId | Kind, now: number, ducked = false): GameEvent[] {
+  const self = !areEnemies(p, target), // no reward for hurting yourself or your own side
+    gun = weapon in WEAPONS ? WEAPONS[weapon as WeaponId] : null, z = ZONES[zone];
   const damage = Math.round(raw * (powered(p, 'damage', now) ? 1.5 : 1) * (powered(target, 'shield', now) ? 0.5 : 1));
   // A vest covers the chest and gut, nothing else.
   const covered = zone === 'chest' || zone === 'gut', soaked = covered ? Math.min(target.armor, Math.round(damage * (gun?.soak ?? 0.6))) : 0;
@@ -357,7 +379,7 @@ function hurt(p: Player, target: Player, raw: number, zone: Zone, weapon: Weapon
     if (zone === 'arm' || zone === 'hand') target.hurtArm = true;
     if (zone === 'leg' || zone === 'foot') target.hurtLeg = true;
   }
-  const events: GameEvent[] = [{ t: 'hit', from: p.id, to: target.id, damage: dealt + soaked, zone, armor: soaked > 0, out: isOut, weapon, points: earned, streak: gun ? p.streak : 0 }];
+  const events: GameEvent[] = [{ t: 'hit', from: p.id, to: target.id, damage: dealt + soaked, zone, armor: soaked > 0, out: isOut, weapon, points: earned, streak: gun ? p.streak : 0, ...(ducked && { ducked }) }];
   pay(p, earned, events);
   return events;
 }

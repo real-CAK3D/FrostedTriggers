@@ -70,7 +70,7 @@ describe('reload and shop', () => {
     shoot(m, 5300);
     expect(m.players.a.guns.pistol!.mag).toBe(14);
     tick(m, 5200 + WEAPONS.pistol.reloadMs);
-    expect(m.players.a.guns.pistol).toEqual({ mag: 15, reserve: 14 });
+    expect(m.players.a.guns.pistol).toEqual({ mag: 16, reserve: 13 });
   });
   it('sells armor that soaks damage, and refuses when broke', () => {
     const m = game();
@@ -261,5 +261,40 @@ describe('aiming', () => {
     expect(identify(blue, others, true)).toBe('b');
     expect(identify(wear([40, 190, 50], [200, 190, 170]), others, true)).toBeNull();
     expect(identify(red, [{ id: 'x', look: red }, { id: 'y', look: red }], true)).toBeNull();
+  });
+});
+
+describe('ducking', () => {
+  const near = [{ id: 'b', metres: 3 }];
+  it('takes most of the blast once you are down', () => {
+    const hurtBy = (down: number) => { const m = game(); if (down >= 0) act(m, 'b', { t: 'duck', on: true }, 9000 - down); blast(m, 'a', 'frag', near, 9000); return 100 - m.players.b.health; };
+    expect(hurtBy(-1)).toBe(58); expect(hurtBy(50)).toBe(58); expect(hurtBy(600)).toBe(23);
+  });
+  it('softens a flashbang but not a fire', () => {
+    const m = game(); act(m, 'b', { t: 'duck', on: true }, 8000);
+    const e = blast(m, 'a', 'flash', near, 9000).find((x) => x.t === 'flashed'); expect(e && 'power' in e && e.power).toBeCloseTo((1 - (3 / 9) * 0.7) / 2);
+    blast(m, 'a', 'fire', near, 9000); expect(m.players.b.health).toBe(87);
+  });
+  it('stops you shooting and throwing, and lasts four seconds', () => {
+    const m = game(), a = m.players.a; act(m, 'a', { t: 'duck', on: true }, 5000);
+    expect(shoot(m, 5500, at('b'))).toEqual([]); expect(useThrow(m, 'a', 'frag', 5500)).toBe(false);
+    tick(m, 9100); expect(a.downAt).toBe(0);
+    act(m, 'a', { t: 'duck', on: true }, 9200); expect(a.downAt).toBe(0); // needs a rest
+    act(m, 'a', { t: 'duck', on: true }, 10500); expect(a.downAt).toBe(10500);
+  });
+});
+describe('realistic rules', () => {
+  it('drops the old magazine, all but the round in the chamber', () => {
+    const m = game(); m.real = true; shoot(m, 5000); act(m, 'a', { t: 'reload' }, 5200); tick(m, 9000);
+    expect(m.players.a.guns.pistol).toEqual({ mag: 16, reserve: 0 });
+  });
+  it('refuses a swap that would leave you with less', () => {
+    const m = game(); m.real = true; m.players.a.guns.pistol = { mag: 10, reserve: 4 };
+    expect(act(m, 'a', { t: 'reload' }, 5200)[0].t).toBe('refused');
+  });
+  it('lets you hit your own side, for nothing', () => {
+    const m = game(); m.players.a.team = m.players.b.team = 1;
+    shoot(m, 5000, at('b')); expect(m.players.b.health).toBe(100);
+    m.real = true; const score = m.players.a.score; shoot(m, 6000, at('b')); expect(m.players.b.health).toBeLessThan(100); expect(m.players.a.score).toBe(score);
   });
 });

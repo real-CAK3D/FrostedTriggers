@@ -5,15 +5,22 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Frosted Triggers</title>
 <meta name="description" content="Laser tag through your phone camera.">
-<meta name="theme-color" content="#15160f">
+<meta name="theme-color" content="#c5d5de">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta property="og:title" content="Frosted Triggers">
+<meta property="og:description" content="Laser tag through your phone camera.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://frostedtriggers.vercel.app/">
+<meta property="og:image" content="https://frostedtriggers.vercel.app/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="./icon-192.png">
 </head>
 <body data-screen="home">
 <video id="video" playsinline muted></video>
+<canvas id="scene"></canvas>
 <canvas id="marks"></canvas>
 <canvas id="view"></canvas>
 <div id="scope" hidden><i></i></div>
@@ -21,17 +28,22 @@
 <div id="field"></div>
 <div id="white"></div>
 
+<canvas id="glass"></canvas>
+<div id="tense"></div>
+
 <main id="home" class="screen">
-  <h1>Frosted<br>Triggers</h1>
+  <h1>Frosted Triggers</h1>
   <p class="lead">Laser tag through your phone camera.</p>
+  <div id="pane" aria-hidden="true"></div>
+  <div id="guns"><button type="button" data-act="gun:-1" aria-label="Previous weapon"><svg viewBox="0 0 24 24"><path d="M15 4 7 12l8 8"/></svg></button><p id="gunname"></p><button type="button" data-act="gun:1" aria-label="Next weapon"><svg viewBox="0 0 24 24"><path d="m9 4 8 8-8 8"/></svg></button></div>
   <form id="joinform">
-    <label>Your name<input id="name" maxlength="14" autocomplete="nickname" enterkeyhint="done"></label>
+    <label><span>Your name</span><input id="name" maxlength="14" autocomplete="nickname" enterkeyhint="done"></label>
     <button type="button" class="big" data-act="host">Host a match</button>
     <div class="row"><input id="code" maxlength="5" placeholder="Match code" aria-label="Match code" autocapitalize="characters" autocomplete="off" spellcheck="false"><button type="submit">Join</button></div>
     <button type="button" class="quiet" data-act="practice">Practice against drones</button>
   </form>
-  <p class="note">Play in a safe, open space away from roads, and tell people nearby what you are doing. Your camera picture stays on your phone.</p>
-  <button type="button" class="plain" data-act="credits">Credits</button>
+  <nav><button type="button" data-act="page:guide">How to play</button><button type="button" data-act="page:record">Your record</button><button type="button" data-act="page:settings">Settings</button><button type="button" id="install" data-act="install" hidden>Install</button><button type="button" data-act="credits">Credits</button></nav>
+  <p class="note">Play in an open space away from roads. Your camera picture stays on your phone.</p>
 </main>
 
 <section id="lobby" class="screen"></section>
@@ -55,6 +67,7 @@
     <button data-act="shop"><b id="points">0</b> Shop</button>
   </div>
   <div id="right">
+    <button id="duck" aria-pressed="false">Duck</button>
     <button id="aimbtn" data-act="aim">Aim</button>
     <button id="swap" data-act="swap"></button>
     <button id="reload" data-act="reload"><span id="mag">0</span><small id="reserve">0</small><em>Reload</em></button>
@@ -69,6 +82,7 @@
 </section>
 <section id="credits" hidden></section>
 <section id="shop" hidden></section>
+<section id="page" hidden><header><h2 id="pagetitle"></h2><button data-act="pageclose">Done</button></header><div id="pagebody"></div></section>
 <div id="scan" hidden><p></p><div class="meter"><i></i></div><button data-act="scanstop">Cancel</button></div>
 <div id="busy" hidden></div>
 <div id="toast" role="status"></div>

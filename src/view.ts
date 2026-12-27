@@ -109,6 +109,14 @@ export class View {
 
   north = 0; // turns compass directions into this view's own directions
   shake = 0;
+  steady = false; // the comfort setting: shake less
+  low = false; // ducking
+  private lowAt = 0;
+  get crouch() { return this.lowAt; }
+  rattled = 0; // from rounds passing close, fades by itself
+  battery = false;
+  pane: DOMRect | null = null; // where the weapon hangs on the home page
+  private span = new Map<WeaponId, { mid: THREE.Vector3; long: number; tall: number }>();
   /** Things with a compass position. */
   private ground = new THREE.Group();
   grenades = new Map<number, Grenade>();
@@ -159,8 +167,8 @@ export class View {
     this.resize();
   }
 
-  private resize() {
-    this.r.setPixelRatio(Math.min(devicePixelRatio, 2));
+  resize() {
+    this.r.setPixelRatio(this.battery ? 1 : Math.min(devicePixelRatio, 2));
     this.r.setSize(innerWidth, innerHeight, false);
     this.handsCam.aspect = this.worldCam.aspect = innerWidth / innerHeight;
     // Keep the weapon a sensible size on tall phones, open foldables and tablets alike.
@@ -168,9 +176,10 @@ export class View {
     this.handsCam.updateProjectionMatrix();
   }
 
+  shown: WeaponId = 'rifle'; // the one behind the glass
   setHome(on: boolean) {
     this.onHome = on;
-    this.hold(on ? 'rifle' : 'pistol');
+    this.hold(on ? this.shown : 'pistol');
     this.raise = 0;
   }
   /** Fetches a weapon ahead of time, so switching to it is instant. */
@@ -250,7 +259,7 @@ export class View {
   /** 1 = steady. Moving, wounds and a heavy load all raise it. */
   unsteady = 1;
   lowered = false; // both hands busy with a dressing
-  spreadOf(id: WeaponId) { const w = WEAPONS[id]; return (this.aiming ? w.adsSpread : w.spread) * this.unsteady + (this.unsteady - 1) * 0.006; }
+  spreadOf(id: WeaponId) { const w = WEAPONS[id]; const u = this.unsteady + this.rattled * 0.9; return (this.aiming ? w.adsSpread : w.spread) * u + (u - 1) * 0.006; }
   /** Where a shot goes, in radians right and up from the middle of the picture. */
   shotOffsets(id: WeaponId): { x: number; y: number }[] {
     const w = WEAPONS[id], s = this.spreadOf(id);
@@ -448,7 +457,7 @@ export class View {
 
     // Narrow screens need the weapon closer to the middle or it falls off the edge.
     const side = THREE.MathUtils.clamp(this.handsCam.aspect * 0.75, 0.42, 1);
-    const a = this.aim, t = now / 1000, breath = (1 - a * 0.85) * 0.0022 * this.unsteady * this.unsteady;
+    const a = this.aim, t = now / 1000, breath = (1 - a * 0.85) * 0.0022 * (this.unsteady + this.rattled) ** 2;
     if (this.hand.children.length) {
       const up = 1 - Math.pow(1 - Math.min(1, (now - this.handAt) / 260), 3);
       this.hand.position.set(-Math.min(0.135, this.handsCam.aspect * 0.105) + this.lag.x * 0.1, -0.075 - (1 - up) * 0.2 + Math.sin(t * 1.5) * 0.0016 - this.lag.y * 0.1, -0.42);
@@ -463,9 +472,16 @@ export class View {
     );
     this.holder.rotation.set(this.up * 0.055 * (1 - a * 0.7) - this.raise * 0.7 - this.lag.y * 0.5, (0.07 + (1 - side) * 0.08) * (1 - a) + this.lag.x * 0.6, -this.lag.x * 0.5);
     if (this.onHome) {
-      const tall = this.handsCam.aspect < 1, z = tall ? Math.max(1.55, 0.62 / this.handsCam.aspect + 0.25) : 1.25, h = Math.tan(THREE.MathUtils.degToRad(this.handsCam.fov / 2)) * z;
-      this.holder.position.set(tall ? -0.02 : -h * this.handsCam.aspect * 0.5, h * (tall ? 0.27 : -0.35), -z);
-      this.holder.rotation.set(0.08, 1.35 + Math.sin(t * 0.5) * 0.3, 0);
+      let span = this.span.get(g.id);
+      if (!span) {
+        this.holder.position.set(0, 0, 0); this.holder.rotation.set(0, 0, 0); this.holder.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(g.root), size = box.getSize(new THREE.Vector3());
+        this.span.set(g.id, (span = { mid: box.getCenter(new THREE.Vector3()), long: size.z, tall: size.y }));
+      }
+      const r = this.pane ?? new DOMRect(0, 0, innerWidth, innerHeight), half = Math.tan(THREE.MathUtils.degToRad(this.handsCam.fov / 2));
+      const z = Math.max(span.long / (r.width * 0.86), span.tall / (r.height * 0.72)) * innerHeight / 2 / half + span.long * 0.12, unit = (half * z * 2) / innerHeight;
+      this.holder.rotation.set(0.05, Math.PI / 2 - 0.12 + Math.sin(t * 0.5) * 0.26, 0);
+      this.holder.position.set((r.left + r.width / 2 - innerWidth / 2) * unit, (innerHeight / 2 - r.top - r.height / 2) * unit, -z).sub(span.mid.clone().applyEuler(this.holder.rotation));
     }
     const { slide, mag, handle, cover } = g, f = g.fit;
     slide?.position.set(0, 0, 0); handle?.position.set(0, 0, 0); mag?.position.set(0, 0, 0);
@@ -536,7 +552,9 @@ export class View {
       p.s.removeFromParent(); p.s.material.dispose(); return false;
     });
     this.ground.rotation.y = -this.north;
-    this.shake *= 1 - ease(4, dt);
+    this.shake *= 1 - ease(4, dt); this.rattled *= 1 - ease(0.9, dt);
+    this.lowAt += ((this.low ? 1 : 0) - this.lowAt) * ease(this.low ? 13 : 8, dt);
+    this.worldCam.position.y = -0.75 * this.lowAt; // everything rises as you drop
     for (const d of this.drones.values()) {
       d.obj.position.copy(d.pos); d.obj.lookAt(0, 0, 0);
       d.obj.children.forEach((o) => { if (o.name === 'blade') o.rotation.y += 38 * dt; });
@@ -544,7 +562,7 @@ export class View {
 
     this.worldCam.quaternion.copy(this.look);
     if (this.shake > 0.01) {
-      const s = this.shake * 0.05, j = () => (Math.random() - 0.5) * s;
+      const s = this.shake * (this.steady ? 0.012 : 0.05), j = () => (Math.random() - 0.5) * s;
       this.worldCam.quaternion.multiply(new THREE.Quaternion(j(), j(), j(), 1).normalize());
       this.holder.position.x += j(); this.holder.position.y += j();
     }
@@ -552,7 +570,7 @@ export class View {
     this.worldCam.updateProjectionMatrix();
     this.r.clear();
     this.r.render(this.world, this.worldCam);
-    if (this.cam.on && now - this.relitAt > 2500) this.relight();
+    if (this.cam.on && now - this.relitAt > (this.battery ? 9000 : 2500)) this.relight();
     if (this.showGun && !this.scoped) { this.r.clearDepth(); this.r.render(this.hands, this.handsCam); }
   }
 }

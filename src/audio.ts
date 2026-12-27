@@ -6,6 +6,9 @@ import { CLIPS } from './clips';
 let ctx: AudioContext | null = null;
 let out: AudioNode;
 let noise: AudioBuffer;
+let ears: BiquadFilterNode, level: GainNode, volume = 0.8;
+/** 0 to 1. */
+export function setVolume(v: number) { volume = v; if (ctx) level.gain.value = v * 1.25; }
 
 /** Must be called from a tap: phones keep sound off until then. */
 export function unlockAudio() {
@@ -14,7 +17,8 @@ export function unlockAudio() {
   fetchClips();
   const squash = ctx.createDynamicsCompressor();
   squash.threshold.value = -14; squash.ratio.value = 6; squash.attack.value = 0.001; squash.release.value = 0.12;
-  squash.connect(ctx.destination);
+  ears = ctx.createBiquadFilter(); ears.type = 'lowpass'; ears.frequency.value = 20000; level = ctx.createGain();
+  squash.connect(ears).connect(level).connect(ctx.destination); setVolume(volume);
   out = squash;
   noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const d = noise.getChannelData(0);
@@ -95,7 +99,7 @@ const LOUD: Record<WeaponId, number> = { pistol: 0.8, smg: 0.62, rifle: 0.85, sh
 export function gunshot(id: WeaponId, far = false, metres = 25, side = 0) {
   if (!ctx) return;
   if (pack) {
-    if (far) { play(`${id}Far`, { vol: LOUD[id] * Math.min(0.75, 9 / (metres + 7)), at: Math.min(0.25, metres / 340), pan: side * 0.85, muffle: Math.max(2200, 15000 - metres * 160) }); return; }
+    if (far) { play(`${id}Far`, { vol: LOUD[id] * Math.min(0.75, 9 / (metres + 7)), at: Math.min(0.5, metres / 340), pan: side * 0.85, muffle: Math.max(2200, 15000 - metres * 160) }); return; }
     play(id, { vol: LOUD[id] });
     if (id === 'shotgun') play('pump', { at: 0.27, vol: 0.55, handling: true });
     if (id === 'sniper') { play('boltOpen', { at: 0.42, vol: 0.6, rate: 1.25, handling: true }); play('boltShut', { at: 0.86, vol: 0.6, onPeak: true, handling: true }); }
@@ -159,14 +163,24 @@ export function chime(good: boolean) {
 }
 
 // Sound takes time to arrive, and distance takes the edge off it.
-const away = (metres: number, side: number): Play => ({ at: Math.min(0.12, metres / 340), pan: side * 0.8, muffle: Math.max(1200, 16000 - metres * 380) });
+const away = (metres: number, side: number): Play => ({ at: Math.min(0.5, metres / 340), pan: side * 0.8, muffle: Math.max(1200, 16000 - metres * 380) });
 export function explosion(metres: number, side = 0) {
   if (!ctx) return;
-  const t = ctx.currentTime + Math.min(0.1, metres / 340), v = Math.min(1, 9 / (metres + 6));
+  const t = ctx.currentTime + Math.min(0.5, metres / 340), v = Math.min(1, 9 / (metres + 6));
   if (play('blast', { ...away(metres, side), vol: Math.min(1.3, v * 1.5), rate: 0.92 })) { tone(t, 0.5, v * 0.6, 85, 26); return; }
   hiss(t, 0.06, v, 'highpass', 1800); hiss(t, 0.7, v, 'lowpass', 2600, 90); hiss(t + 0.05, 2, v * 0.45, 'lowpass', 700, 60);
   tone(t, 0.6, v, 95, 24); tone(t, 0.25, v * 0.6, 180, 40, 'triangle');
 }
+/** A blast up close leaves everything dull and ringing for a few seconds. `power` is 0 to 1. */
+export function deafen(power: number) {
+  if (!ctx || power < 0.15) return;
+  const t = ctx.currentTime + 0.12, f = ears.frequency;
+  f.cancelScheduledValues(t); f.setValueAtTime(Math.max(350, 3000 - power * 2700), t); f.setValueAtTime(Math.max(350, 3000 - power * 2700), t + 0.6 + power); f.exponentialRampToValueAtTime(20000, t + 1.5 + power * 4.5);
+  const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 4100; g.gain.setValueAtTime(0.07 * power, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 1.5 + power * 4); o.connect(g).connect(level); o.start(t); o.stop(t + 1.6 + power * 4);
+}
+/** Your own pulse, when you are badly hurt. */
+export const heartbeat = () => { if (!ctx) return; const t = ctx.currentTime; tone(t, 0.13, 0.5, 62, 38); tone(t + 0.2, 0.15, 0.36, 54, 34); };
+export const duckSound = (down: boolean) => { if (!ctx) return; hiss(ctx.currentTime, down ? 0.26 : 0.2, 0.26, 'lowpass', down ? 1400 : 500, down ? 300 : 1100); };
 /** A round going past. `side` is -1 for left to 1 for right. */
 export function whizz(side: number) {
   if (!ctx || play('crack', { vol: 0.65, pan: side, rate: 1 + Math.random() * 0.25 })) return;
