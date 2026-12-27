@@ -189,6 +189,10 @@ export function whizz(side: number) {
   hiss(ctx.currentTime, 0.02, 0.6, 'highpass', 5000); hiss(ctx.currentTime, 0.2, 0.45, 'bandpass', 3800, 900, 4);
   out = keep;
 }
+/** Hinges creak, the lid knocks. Quieter from further away. */
+export const crateSound = (metres: number) => { if (!ctx) return; const t = ctx.currentTime, v = Math.min(1, 2.2 / (1 + metres * 0.35)); for (let i = 0; i < 5; i++) tone(t + i * 0.07, 0.09, 0.05 * v, 210 + i * 38, 260 + i * 44, 'sawtooth'); hiss(t + 0.02, 0.4, 0.12 * v, 'bandpass', 700, 1500, 4); tone(t + 0.46, 0.14, 0.5 * v, 130, 62); hiss(t + 0.46, 0.12, 0.35 * v, 'lowpass', 1500, 300); };
+/** A plane going over. */
+export const planeSound = () => { if (!ctx) return; const t = ctx.currentTime; hiss(t, 5, 0.22, 'lowpass', 180, 520, 1); hiss(t + 2.5, 5, 0.2, 'lowpass', 480, 120, 1); };
 export const pinSound = (vol = 0.7) => { if (ctx && !play('pin', { vol })) { click(0, 2600, 0.3); click(0.12, 1700, 0.2); } };
 /** Steel hitting a floor or a wall. `speed` is in metres a second. */
 export function clink(metres: number, side: number, on: string, speed: number, glass = false) {

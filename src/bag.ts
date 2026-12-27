@@ -6,7 +6,7 @@ import { KINDS, THROW, THROWN, type Kind } from './field';
 import { loadThrown, type Gun } from './guns3d';
 import { canMake, type Player } from './rules';
 
-type Pic = Kind | PartId | WeaponId | 'bandage';
+type Pic = Kind | PartId | WeaponId | 'bandage' | `gun:${WeaponId}`;
 const pics: Partial<Record<Pic, string>> = {};
 
 function drawn(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
@@ -60,6 +60,7 @@ export async function takePictures(gun: (id: WeaponId) => Promise<Gun>) {
     ['rag', async () => (await loadThrown('fire')).getObjectByName('rag')?.clone() ?? null, 1.2],
     ['bandage', async () => bandage(), 0.55], ['fluid', async () => fluid(), 0.45],
     ...WEAPON_ORDER.map((w): [Pic, () => Promise<THREE.Object3D | null>, number] => [w, async () => (await gun(w)).mag?.clone() ?? null, 1.1]),
+    ...WEAPON_ORDER.map((w): [Pic, () => Promise<THREE.Object3D | null>, number] => [`gun:${w}`, async () => { const o = (await gun(w)).root.clone(true); o.traverse((x) => { if (x.name === 'reticle') x.visible = false; }); o.scale.setScalar(1); o.rotation.set(0, 0, 0); return o; }, 1.35]),
   ];
   const want = todo.filter(([k]) => !pics[k]);
   if (!want.length) return;
@@ -81,6 +82,15 @@ export async function takePictures(gun: (id: WeaponId) => Promise<Gun>) {
   env.dispose(); pm.dispose(); room.dispose(); r.dispose(); r.forceContextLoss();
 }
 
+const SHAPES: Record<string, string> = {
+  armor: '<path d="M7 3 9 6h6l2-3 3 2-1 6 1 9-4 1H8l-4-1 1-9-1-6Z"/><path d="M8 11h8M8 15h8" class="cut"/>',
+  power: '<path d="M13 2 5 13h5l-1 9 9-12h-6Z"/>',
+};
+/** A picture for anything that can be in a crate. */
+export function picOf(item: string): string {
+  const [kind, id] = item.split(':'), src = pics[(kind === 'gun' ? item : kind === 'ammo' || kind === 'throw' || kind === 'part' ? id : kind) as Pic];
+  return src ? `<img src="${src}" alt="">` : `<svg viewBox="0 0 24 24" aria-hidden="true">${SHAPES[kind] ?? SHAPES.power}</svg>`;
+}
 const thing = (pic: Pic, name: string, info: string, act: string | null, on = false, count = 0) => {
   const inside = `${pics[pic] ? `<img src="${pics[pic]}" alt="">` : ''}${count > 1 ? `<i>${count}</i>` : ''}<b>${name}</b><small>${info}</small>`;
   return act === null ? `<div class="gear none">${inside}</div>` : `<button class="gear${on ? ' on' : ''}" data-act="${act}">${inside}</button>`;

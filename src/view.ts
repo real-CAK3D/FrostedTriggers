@@ -5,6 +5,9 @@ import type { Camera } from './camera';
 import { Effects, wallMesh, type Flip } from './effects';
 import { from as shifted, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, HIGH, place, whereAt, type Flight } from './flight';
+import { buildCrate, dropCrate, type Box } from './crate3d';
+import { themeOf } from './map';
+import type { Crate, Ring } from './loot';
 import { Reality } from './real';
 import { buildDrone, type DroneKind, buildThrown, caseMaterial, loadGun, loadThrown, type Gun } from './guns3d';
 
@@ -464,6 +467,46 @@ export class View {
   /** Drone position on screen, or null when it is behind you. */
   private posts = new Map<string, { at: [number, number]; obj: THREE.Group; paint: THREE.MeshBasicMaterial[] }>();
   /** Stands a glowing marker on the ground: the zone, or a teammate who is down. `at` uses the same count as Motion.pos. */
+  private crates = new Map<number, Box>(); private hoop: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
+  /** Puts the match's crates in the world: closed, open, or still coming down. */
+  runCrates(all: Crate[], spot: Vec, now: number) {
+    for (const [id, b] of this.crates) if (!all.some((c) => c.id === id)) { this.fx.spray(b.obj.position.clone().setY(0.2), 10, 1.6, [0.01, 0.03]); dropCrate(b); this.crates.delete(id); }
+    for (const c of all) {
+      let b = this.crates.get(c.id);
+      if (!b) { b = buildCrate(c.drop); b.obj.rotation.y = c.id * 2.4; this.fx.site.add(b.obj); this.crates.set(c.id, b); for (const it of c.items) { const [k, w] = it.split(':'), g = k === 'gun' && this.guns.get(w as WeaponId); if (g) { const o = g.root.clone(true); o.visible = true; o.position.set(0, 0.02, 0); o.rotation.set(0, Math.PI / 2, Math.PI / 2 - 0.35); o.traverse((x) => { if (x.name === 'reticle') x.visible = false; }); const f = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()); o.scale.multiplyScalar(Math.min(1, 0.74 / Math.max(f.x, 0.01))); o.name = it; b.goods.add(o); } } }
+      const left = Math.max(0, c.landAt - now) / 1000, up = left * 1.6;
+      b.obj.position.set(spot[0] + c.at[0], up, -(spot[1] + c.at[1]));
+      if (left > 0) { b.obj.rotation.z = Math.sin(now / 700) * 0.07; b.obj.position.x += Math.sin(now / 1100) * up * 0.05; } else b.obj.rotation.z = 0;
+      const shade = b.obj.getObjectByName('shade')!; shade.position.y = 0.004 - up; shade.scale.setScalar(1 + up * 0.12);
+      if (b.chute) { if (left > 0) b.chute.visible = true; else if (b.chute.visible) { b.chute.scale.y = Math.max(0, b.chute.scale.y - 0.02); b.chute.position.x += 0.012; if (b.chute.scale.y <= 0.05) b.chute.visible = false; else if (b.chute.scale.y > 0.97) this.fx.spray(b.obj.position.clone().setY(0.05), 14, 2, [0.008, 0.025]); } }
+      b.open += ((c.openAt ? 1 : 0) - b.open) * 0.12; b.lid.rotation.x = -b.open * 1.95; b.goods.visible = b.open > 0.05;
+      b.glow.material.opacity = b.open * (c.emptyAt ? 0 : 0.3 + Math.sin(now / 260) * 0.07) * THREE.MathUtils.clamp((Math.hypot(b.obj.position.x - this.me[0], b.obj.position.z + this.me[1]) - 0.8) / 2, 0.12, 1);
+      for (const g of b.goods.children) g.visible = c.items.includes(g.name as 'gun:smg');
+    }
+  }
+  clearCrates() { for (const b of this.crates.values()) dropCrate(b); this.crates.clear(); }
+  /** The wall of the closing circle. */
+  runRing(r: Ring | null, spot: Vec, now: number) {
+    if (!r) { if (this.hoop) this.hoop.visible = false; return; }
+    this.hoop ??= (() => { const m = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 128, 1, true).translate(0, 0.5, 0), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { t: { value: 0 }, r: { value: 1 } }, vertexShader: 'varying vec2 at; varying vec3 w; void main() { at = uv; vec4 q = modelViewMatrix * vec4(position, 1.); w = q.xyz; gl_Position = projectionMatrix * q; }', fragmentShader: 'uniform float t, r; varying vec2 at; varying vec3 w; void main() { vec2 p = vec2(at.x * r * 6.2832, at.y * 3.2); float bars = smoothstep(.86, 1., sin((p.x + p.y) * 5. + t * 1.4)), foot = smoothstep(.16, 0., p.y), a = (.1 + bars * .34 + foot * .7) * (1. - at.y); a *= smoothstep(.15, .9, length(w)); gl_FragColor = vec4(mix(vec3(1., .2, .1), vec3(1., .62, .4), foot + bars * .4), a); }' })); m.frustumCulled = false; this.fx.site.add(m); return m; })();
+    this.hoop.visible = true; this.hoop.position.set(spot[0] + r.at[0], 0, -(spot[1] + r.at[1])); this.hoop.scale.set(r.r, 3.2, r.r); this.hoop.material.uniforms.t.value = (now / 1000) % 1000; this.hoop.material.uniforms.r.value = r.r;
+  }
+  private air: { m: THREE.InstancedMesh; p: Float32Array; id: string } | null = null;
+  /** Snow, sand, rain or ash around you, whatever the match's theme calls for. */
+  setAir(id: string | null) {
+    if ((this.air?.id ?? null) === id) return;
+    if (this.air) { this.air.m.removeFromParent(); this.air.m.geometry.dispose(); (this.air.m.material as THREE.Material).dispose(); this.air.m.dispose(); this.air = null; } if (!id) return;
+    const a = themeOf(id).air, n = this.battery ? a.n >> 1 : a.n, rain = a.fall > 3, g = rain ? new THREE.PlaneGeometry(a.size, a.size * 26) : new THREE.CircleGeometry(a.size / 2, 8), m = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: a.tint, transparent: true, opacity: a.glow ? 0.5 : 0.75, depthWrite: false, side: THREE.DoubleSide, blending: a.glow ? THREE.AdditiveBlending : THREE.NormalBlending, toneMapped: false }), n);
+    m.frustumCulled = false; this.fx.site.add(m); const p = new Float32Array(n * 4); for (let i = 0; i < n; i++) p.set([Math.random() * 8, Math.random() * 3.4, Math.random() * 8, Math.random() * 6.28], i * 4); this.air = { m, p, id };
+  }
+  private runAir(dt: number, now: number) {
+    const a = this.air; if (!a) return; const t = themeOf(a.id).air, o = new THREE.Matrix4(), q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.north + Math.atan2(-new THREE.Vector3(0, 0, -1).applyQuaternion(this.look).x, -new THREE.Vector3(0, 0, -1).applyQuaternion(this.look).z)), v = new THREE.Vector3(), one = new THREE.Vector3(), cx = this.me[0], cz = -this.me[1], wrap = (x: number) => ((x % 8) + 8) % 8;
+    for (let i = 0; i < a.p.length; i += 4) {
+      a.p[i] += (t.drift + Math.sin(now / 900 + a.p[i + 3]) * 0.15) * dt; a.p[i + 1] -= t.fall * (0.7 + (a.p[i + 3] / 6.28) * 0.6) * dt; if (a.p[i + 1] < 0) a.p[i + 1] += 3.4;
+      const x = wrap(a.p[i] - cx) - 4, z = wrap(a.p[i + 2] - cz) - 4; one.setScalar(Math.hypot(x, z) < 0.45 ? 0 : 1); a.m.setMatrixAt(i / 4, o.compose(v.set(cx + x, a.p[i + 1], cz + z), q, one));
+    }
+    a.m.instanceMatrix.needsUpdate = true;
+  }
   setPost(id: string, at: [number, number], radius: number, tint: number, inside = false) {
     let p = this.posts.get(id);
     if (!p) {
@@ -535,7 +578,7 @@ export class View {
 
   frame() {
     const now = performance.now(), dt = Math.min(0.05, (now - this.last) / 1000);
-    this.last = now; const ar = this.real.on;
+    this.last = now; const ar = this.real.on; this.runAir(dt, now);
     const g = this.guns.get(this.held), w = WEAPONS[this.held];
 
     // Aiming, recoil and settling back.

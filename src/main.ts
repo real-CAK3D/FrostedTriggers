@@ -5,7 +5,7 @@ import '@fontsource/barlow-condensed/700.css';
 import './style.css';
 import QRCode from 'qrcode';
 import * as THREE from 'three';
-import { bagParts, takePictures } from './bag';
+import { bagParts, picOf, takePictures } from './bag';
 import { Player as Projector, Recorder, type Pic } from './film';
 import { Frost } from './frost';
 import { PAGES, REAL, type PageId } from './pages';
@@ -14,6 +14,11 @@ import { ARMOR, BANDAGE, DUCK, FAIR, LEVELS, REVIVE, MAKE_MS, PACKS, PART_ORDER,
 import { act, areEnemies, burden, cantBuy, carryLimit, heldBy, helperOf, join, levelOf, loadOf, mayWatch, needsSpot, onBelt, powered, priceOf, ranking, setMode, sideOf as teamOf, start, teamScores, zoneTarget, type BuyId, type GameEvent, type Pellet, type Player, weightOf } from './rules';
 import { identify, LOOK_SIZE, metresAway, mismatch, shapeOf, zoneAt, type Body } from './aim';
 import { RoomScan, type Spot } from './scan';
+import { compass, full, mini, THEMES, themeOf, type Seen } from './map';
+import { AREAS, LOOT, placeCrate, reachOf, type Crate } from './loot';
+import { fetchLand, shapesFrom, type Land } from './land';
+import * as board from './board';
+import { cantTake, ground, hasLoot, livesOf } from './rules';
 import { along, from as shifted, len, THROW, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, fly, LOW } from './flight';
 import { plan, setupBody, setupHead, wallsLive, type Here, type Step } from './setup';
@@ -58,7 +63,7 @@ function show(s: typeof screenName) {
   document.body.dataset.screen = s;
   view.showGun = s === 'play' || s === 'home';
   if (view.onHome !== (s === 'home')) { view.setHome(s === 'home'); if (s === 'home') frost.reset(); }
-  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); duck(false); document.body.classList.remove('faint', 'real'); letGo(false); film.stop(); recorder.clear(); document.body.classList.remove('watching', 'replaying'); reviving(false); view.postIds().forEach((id) => view.dropPost(id)); view.setWalls([], zoneSpot); view.preview(null, null, undefined, false); testAt = 0; view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
+  if (s !== 'play') { look(0); openMap(false); view.setAir(null); document.body.style.setProperty('--wash', 'transparent'); view.clearCrates(); view.runRing(null, zoneSpot, 0); trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); duck(false); document.body.classList.remove('faint', 'real'); letGo(false); film.stop(); recorder.clear(); document.body.classList.remove('watching', 'replaying'); reviving(false); view.postIds().forEach((id) => view.dropPost(id)); view.setWalls([], zoneSpot); view.preview(null, null, undefined, false); testAt = 0; view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
 }
 let toastTimer = 0;
 function toast(t: string) {
@@ -133,7 +138,7 @@ function leaveMatch() {
   if (session?.match.phase === 'live') saveRecord(false);
   session?.close(); session = null; practice = false; scan = null;
   document.body.classList.remove('scanning'); $('scan').hidden = true;
-  step = null; testAt = 0; scan3d.clear(); view.real.end(); motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
+  step = null; testAt = 0; scan3d.clear(); land = null; foes.length = 0; view.real.end(); motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
   if (document.fullscreenElement) void document.exitFullscreen();
   held = 'pistol';
   show('home');
@@ -141,6 +146,22 @@ function leaveMatch() {
 
 let recorded = true;
 /** Adds this match to your totals, once. */
+// ---- The world leaderboard ------------------------------------------------------------------------
+let boardGoal: board.Goal = 'tags', placed = ''; // placed: what the last post got you
+const boardPage = (rows: board.Row[] | null, note = '') => `<div class="pick" role="group">${([['tags', 'Most points'], ['zone', 'Hold the zone'], ['last', 'Last one standing']] as const).map(([id, name]) => `<button data-act="board:${id}" aria-pressed="${id === boardGoal}">${name}</button>`).join('')}</div>
+  ${rows?.length ? `<table><thead><tr><th>Player</th><th>Score</th><th>Tags</th><th>Headshots</th></tr></thead><tbody>${rows.map((r, i) => `<tr><td>${i + 1}. ${esc(r.name)}</td><td>${r.score}</td><td>${r.tags}</td><td>${r.headshots}</td></tr>`).join('')}</tbody></table>` : `<p style="margin-top:16px">${note || (rows ? 'Nobody is on this board yet. Finish a match and post your score.' : 'Loading')}</p>`}
+  <p class="note">Best match from each phone. Scores are only sent when you tap Post.</p>${board.posted() ? '<button class="plain" data-act="boardforget">Remove my scores from the board</button>' : ''}`;
+async function openBoard(goal: board.Goal) {
+  boardGoal = goal; openPage('board'); put($('pagebody'), boardPage(null));
+  let html = ''; try { html = boardPage(await board.top(goal)); } catch { html = boardPage(null, 'The board did not answer. Check your internet connection.'); }
+  if (boardGoal === goal && !$('page').hidden && $('pagetitle').textContent === 'Leaderboard') put($('pagebody'), html);
+}
+async function postScore() {
+  const p = me(), s = session; if (!p || !s || placed) return;
+  placed = 'Posting'; results(s);
+  try { const r = await board.post(s.match.goal, { name: p.name, score: Math.min(20000, p.score), tags: p.tags, headshots: p.headshots, streak: p.bestStreak, longest: Math.min(200, p.longest) }); placed = `You are number ${r.place} in the world${r.best > p.score ? `, with your best of ${r.best}` : ''}`; } catch { placed = ''; toast('The board did not answer. Try again'); }
+  if (session === s && screenName === 'results') results(s);
+}
 function saveRecord(finished: boolean) {
   const p = me(), s = session; if (recorded || !p || !s) return;
   recorded = true;
@@ -188,8 +209,11 @@ const drones = new Map<string, Drone>();
 function startPractice() {
   drones.clear(); view.clearDrones();
   const base = motion.heading;
+  // Practice puts the marked spot just ahead of you, so you can play without walking.
+  zoneSpot = along(motion.yaw, 1).map((v, i) => v + motion.pos[i]) as Vec; view.clearCrates();
+  ground.blocks = []; ground.ok = view.real.on ? roomy : undefined;
   session!.direct((m, now) => {
-    m.minutes = 5; m.real = settings.rules === 'realistic'; m.still = true; m.goal = settings.game; m.radius = 4;
+    m.minutes = 5; m.real = settings.rules === 'realistic'; m.still = true; m.goal = settings.game; m.radius = 4; m.loot = true; m.theme = settings.theme; m.area = view.real.on ? 3.4 : 7; m.walls = []; m.useWalls = false;
     m.players[session!.me].team = 1;
     for (let i = 0; i < 4; i++) {
       const id = `drone${i}`;
@@ -200,8 +224,6 @@ function startPractice() {
     }
     return start(m, now);
   });
-  // Practice puts the zone around you, so you can play it without walking.
-  zoneSpot = along(motion.yaw, 1).map((v, i) => v + motion.pos[i]) as Vec;
   session!.field!.unmark();
   for (const id of [session!.me, ...drones.keys()]) session!.field!.mark(id, zoneSpot);
 }
@@ -290,8 +312,10 @@ function learn(now: number) {
   scan3d.add([...motion.pos, view.tall], pts);
   if (guess && now - reckoned > 900) { reckoned = now; guess = wallsSeen(); }
   const s = session;
-  if (s && practice && s.match.phase === 'live' && now - reckoned > 4000) { reckoned = now; const w = wallsSeen(); s.match.walls = w; s.match.useWalls = w.length > 0; } // practice grenades bounce off the real walls by themselves
+  if (s && practice && s.match.phase === 'live' && now - reckoned > 4000) { reckoned = now; const w = wallsSeen(); s.match.walls = w; s.match.useWalls = w.length > 0; for (const c of s.match.crates) if (!c.openAt && !c.landAt && !roomy(c.at)) { const to = placeCrate({ walls: w, r: reachOf(w, s.match.area), taken: s.match.crates.map((x) => x.at), ok: roomy }); if (to) c.at = to; } } // practice grenades bounce off the real walls by themselves
 }
+/** Practice: is this a clear bit of floor that the phone can see a way to? */
+const roomy = (p: Vec) => { const at: Vec = [p[0] + zoneSpot[0], p[1] + zoneSpot[1]]; return scan3d.clearAt(at) && !scan3d.blocked([...motion.pos, view.tall], [...at, 0.35]); };
 const wallsSeen = () => shifted(scan3d.walls(), zoneSpot);
 function findWalls(what: string) {
   if (what === 'use' && guess?.length) { session?.send({ t: 'wall', do: 'set', walls: guess }); toast(`${guess.length} walls added`); buzz(40); }
@@ -309,8 +333,9 @@ const TINT = { free: 0xf2f8fa, 1: 0xff6a13, 2: 0x7fb4d8 };
 const tintOf = (side: string, p: Player, teams: boolean) => (!side ? TINT.free : teams ? TINT[side as '1' | '2'] : side === teamOf(p) ? TINT[1] : TINT[2]);
 function drawGoal(s: Session, p: Player) {
   const m = s.match, z = m.zone, on = m.goal === 'zone', box = $('goal');
-  box.hidden = !on; $('herezone').hidden = !needsSpot(m) || p.placed || m.still; put($('herezone'), `I am standing on the ${on ? 'zone’s spot' : 'host’s spot'}`);
+  box.hidden = !on; box.classList.remove('bad'); $('herezone').hidden = !needsSpot(m) || p.placed || m.still; put($('herezone'), `I am standing on the ${on ? 'zone’s spot' : 'host’s spot'}`);
   view.setWalls(m.useWalls && p.placed ? m.walls : [], zoneSpot, m.indoor);
+  if (p.placed) drawRing(s);
   if (!on || !p.placed) { view.dropPost('zone'); if (on) { put(box.children[0] as HTMLElement, 'Go back to the zone'); put(box.children[1] as HTMLElement, 'Your phone lost its place'); } return; }
   const mine = teamOf(p), teams = m.mode === 'teams', dx = zoneSpot[0] - motion.pos[0], dy = zoneSpot[1] - motion.pos[1], far = Math.hypot(dx, dy), side = z.holder;
   view.setPost('zone', zoneSpot, m.radius, z.fought ? 0xff4b3a : tintOf(side, p, teams), p.inZone);
@@ -320,6 +345,75 @@ function drawGoal(s: Session, p: Player) {
   put(box.children[1] as HTMLElement, p.inZone ? 'You are inside' : `<svg viewBox="0 0 24 24" style="transform:rotate(${turn}deg)"><path d="M12 2 20 21 12 16 4 21Z"/></svg>${Math.max(1, Math.round(far - m.radius))} m`);
   (box.children[2] as HTMLElement).style.transform = `scaleX(${z.taking ? Math.min(1, z.progress) : 0})`;
 }
+// ---- Crates, map and compass ----------------------------------------------------------------------
+let land: Land | null = null, mapOpen = false, looting = 0; // looting: the open crate you are looking into
+const foes: { at: Vec; seen: number }[] = [];
+function seenNow(s: Session): Seen {
+  const m = s.match, walls = m.useWalls ? m.walls : [], now = performance.now(), p = me();
+  const spot = (q: Player) => m.spots[q.id], here = (q: Player): Vec => [spot(q)[0], spot(q)[1]], others = Object.values(m.players).filter((q) => q.id !== s.me && spot(q) && !q.dead);
+  return {
+    walls, land: m.indoor ? null : land, theme: m.theme, reach: Math.max(reachOf(walls, m.area), m.ring?.from.r ?? 0), crates: hasLoot(m) ? m.crates : [], ring: m.ring, zone: m.goal === 'zone' ? m.radius : null, now: s.now(),
+    you: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], yaw: motion.yaw,
+    mates: p && m.mode === 'teams' ? others.filter((q) => q.team === p.team).map((q) => ({ at: here(q), name: q.name })) : [],
+    foes: [...foes.filter((f) => now - f.seen < 3000).map((f) => ({ at: f.at, age: now - f.seen })), ...(p && powered(p, 'radar', s.now()) ? others.filter((q) => areEnemies(p, q) && !q.outUntil).map((q) => ({ at: here(q), age: 0 })) : [])],
+  };
+}
+function openMap(on: boolean) { mapOpen = on; $('map').hidden = !on; if (on) { openShop(false); openBag(false); look(0); } if (on && session) drawMap(session); }
+function drawMap(s: Session) {
+  const m = s.match, v = seenNow(s); full($<HTMLCanvasElement>('bigmap'), v);
+  put($('mapfoot'), `${s.host && m.phase === 'lobby' ? `<div class="pick" role="group" aria-label="Look of the map">${Object.entries(THEMES).map(([id, t]) => `<button data-act="theme:${id}" aria-pressed="${id === m.theme}">${t.name}</button>`).join('')}</div>` : ''}<p>${v.land ? 'Map data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>' : m.walls.length ? 'Your rooms, from the walls you marked' : 'Mark your walls or load the place to see more here'}</p>`);
+}
+let asking = false;
+async function loadPlace() {
+  const s = session, g = motion.gps; if (!s || !g || asking) return;
+  asking = true; toast('Asking OpenStreetMap what is around here');
+  const lat = g.home[0] + zoneSpot[1] / 111320, lon = g.home[1] + zoneSpot[0] / (111320 * Math.cos((g.home[0] * Math.PI) / 180));
+  try {
+    const l = await fetchLand(lat, lon); if (session !== s) return;
+    s.direct(() => [{ t: 'land', land: l }]); toast(l.homes.length || l.roads.length ? `Found ${l.homes.length} buildings and ${l.roads.length} roads` : 'Nothing is mapped here yet, so the map stays plain');
+  } catch { toast('OpenStreetMap did not answer. Try again in a minute'); } finally { asking = false; refresh(); }
+}
+/** The crate within reach, nearest first. Rough phones also have to point at it. */
+function crateNear(s: Session, p: Player): Crate | null {
+  const m = s.match, me = m.spots[s.me], fine = me && me[2] < 1, reach = fine ? LOOT.reach : m.still ? 60 : LOOT.rough;
+  let best: Crate | null = null, far = reach;
+  if (p.outUntil || !hasLoot(m)) return null;
+  for (const c of m.crates) {
+    if (c.emptyAt || c.landAt > s.now()) continue;
+    const v: Vec = [c.at[0] + zoneSpot[0] - motion.pos[0], c.at[1] + zoneSpot[1] - motion.pos[1]], d = len(v), off = Math.abs(Math.atan2(Math.sin(Math.atan2(-v[0], v[1]) - motion.yaw), Math.cos(Math.atan2(-v[0], v[1]) - motion.yaw)));
+    if (d < far && (fine || off < 0.3)) { far = d; best = c; }
+  }
+  return best;
+}
+function look(id: number) { if (looting === id) return; looting = id; if (id) { openBag(false); openShop(false); trigger = false; } $('loot').hidden = !id; document.body.classList.toggle('looting', !!id); }
+const itemName = (it: BuyId): [string, string] => {
+  const [kind, id] = it.split(':'), w = WEAPONS[id as WeaponId];
+  return kind === 'gun' ? [w.name, me()?.guns[w.id] ? `${w.crate} rounds from it` : w.kind] : kind === 'ammo' ? [`${w.crate} rounds`, w.name] : kind === 'armor' ? [ARMOR[id as 'light'].name, `${ARMOR[id as 'light'].amount} armor`] : kind === 'throw' ? [THROWN[id as Kind].short, 'For your belt'] : kind === 'part' ? [PARTS[id as 'rag'].name, 'For a molotov'] : kind === 'power' ? [POWERS[id as 'radar'].name, POWERS[id as 'radar'].blurb] : [BANDAGE.name, 'Stops bleeding'];
+};
+function drawLoot(s: Session, p: Player) {
+  const m = s.match, near = crateNear(s, p), b = $('cratebtn');
+  if (looting && near?.id !== looting) { // the nearest one changed, or you walked off
+    const c = m.crates.find((x) => x.id === looting); if (!c || c.emptyAt || !near || p.outUntil) look(0);
+  }
+  b.hidden = !near || !!looting; if (near) { b.textContent = near.openAt ? 'Look inside' : near.drop ? 'Open the supply crate' : 'Open the crate'; b.dataset.act = `crate:${near.id}`; }
+  const c = looting ? m.crates.find((x) => x.id === looting) : null; if (!c?.openAt) return;
+  const left = carryLimit(p) - loadOf(p);
+  put($('loot'), `<header><b>${c.drop ? 'Supply crate' : c.by && m.players[c.by]?.dead && m.goal === 'last' && c.items.length ? `${esc(m.players[c.by].name)}’s gear` : 'Crate'}</b><span>${left < 0.05 ? 'You can carry nothing more' : `Room for ${left.toFixed(1)} kg`}</span><button data-act="crateclose">Close</button></header><div>${c.items.map((it) => { const [name, info] = itemName(it), why = cantTake(p, it, s.now()); return `<button class="gear" data-act="take:${it}" ${why ? 'disabled' : ''}>${picOf(it)}<b>${name}</b><small>${why ?? info}</small></button>`; }).join('')}</div>`);
+}
+function drawRing(s: Session) {
+  const g = s.match.ring, box = $('goal'); if (!g) return;
+  const you: Vec = [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], out = len([you[0] - g.at[0], you[1] - g.at[1]]) - g.r, to: Vec = [g.to.at[0] - you[0], g.to.at[1] - you[1]], safe = len(to) <= g.to.r, now = s.now(), wait = Math.ceil((now < g.moveAt ? g.moveAt : g.endAt) / 1000 - now / 1000);
+  box.hidden = false; const hurts = out > 0.15 && !me()?.outUntil; box.classList.toggle('bad', hurts);
+  const turn = Math.round(((motion.yaw - Math.atan2(-to[0], to[1])) * 180) / Math.PI);
+  put(box.children[0] as HTMLElement, hurts ? 'Get inside the circle' : now < g.moveAt ? `Circle closes in ${wait} s` : now < g.endAt ? `Closing, ${wait} s` : 'Final circle');
+  put(box.children[1] as HTMLElement, safe ? 'You are in the next one' : `<svg viewBox="0 0 24 24" style="transform:rotate(${turn}deg)"><path d="M12 2 20 21 12 16 4 21Z"/></svg>${Math.max(1, Math.round(len(to) - g.to.r))} m`);
+  (box.children[2] as HTMLElement).style.transform = 'scaleX(0)'; $('hurt').classList.toggle('bleeding', hurts || (me()?.bleed ?? 0) > 0);
+}
+function drawNav(s: Session, p: Player) {
+  const on = p.placed || s.match.still; $('minimap').hidden = $('compass').hidden = !on; if (!on) return;
+  const v = seenNow(s); mini($<HTMLCanvasElement>('minicanvas'), v); compass($<HTMLCanvasElement>('compass'), v, !s.match.still && !s.match.indoor); if (mapOpen) drawMap(s);
+}
+
 // ---- Who is that? Clothes, and where each lined-up phone says it is ----------------------------
 const middle = (b: Body) => { const t = shapeOf(b)!.torso; return { x: (t[0].x + t[2].x) / 2, y: (t[0].y + t[2].y) / 2 }; };
 /** Which way somebody in the picture is. */
@@ -660,9 +754,10 @@ function onEvent(e: GameEvent) {
       $('hurt').animate([{ opacity: Math.min(1, 0.4 + e.damage / 60) }, { opacity: 0 }], { duration: 650 });
       if (e.out) { fellSeen = performance.now(); film.stop(); sound.stopHandling(); trigger = false; view.aiming = false; letGo(false); }
     }
-    if (e.cause) feed(`${nameOf(e.to)} bled out`);
+    if (e.cause === 'ring') feed(`${nameOf(e.to)} stayed outside the circle`);
+    else if (e.cause) feed(`${nameOf(e.to)} bled out`);
     else if (e.out) feed(e.from === e.to ? `${nameOf(e.to)} got caught in ${e.to === mine ? 'your' : 'their'} own ${e.weapon === 'fire' ? 'fire' : 'grenade'}` : `${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}${e.weapon === 'frag' ? ' with a grenade' : e.weapon === 'fire' ? ' with fire' : ''}`);
-  } else if (e.t === 'shot') { if (e.from !== mine) { const at = e.rel?.[mine]; sound.gunshot(e.weapon, true, at ? len(at) : 25, at ? sideOf(at) : 0); incoming(e); } }
+  } else if (e.t === 'shot') { if (e.from !== mine) { const at = e.rel?.[mine]; sound.gunshot(e.weapon, true, at ? len(at) : 25, at ? sideOf(at) : 0); incoming(e); if (at) { foes.push({ at: [at[0] + motion.pos[0] - zoneSpot[0], at[1] + motion.pos[1] - zoneSpot[1]], seen: performance.now() }); if (foes.length > 20) foes.shift(); } } }
   else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.path, motion.pos); if (e.from !== mine) sound.pinSound(0.25); }
   else if (e.t === 'flashed') { if (e.to === mine) blinded(e.power); else { if (e.from === mine) feed(`You blinded ${nameOf(e.to)}`); const d = drones.get(e.to); if (d && practice) d.shootAt = Math.max(d.shootAt, session!.now() + 5000 * e.power); } }
   else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n), side = flashAt ? sideOf(flashAt) : 0; if (e.kind === 'flash') sound.flashSound(d ?? 40, 0, side); else if (e.kind === 'fire') sound.fireSound(d ?? 40, side); else { sound.explosion(d ?? 40, side); if (d !== null && d < 12 && !me()?.outUntil) { const power = (1 - d / 12) * (isLow() ? 0.5 : 1); sound.deafen(power); view.rattled = Math.min(1.2, view.rattled + power); if (isLow()) view.shake *= 0.5; } } if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
@@ -686,7 +781,12 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'dressed' && e.id === mine) { wounds.wipe(); sound.chime(true); notice('Bleeding stopped'); }
   else if (e.t === 'made' && e.id === mine) { sound.chime(true); buzz(30); notice('Molotov ready. It is in your bag'); }
   else if (e.t === 'found' && e.id === mine) { sound.switchSound(); notice(`You found ${e.rounds} loose rounds`); }
-  else if (e.t === 'start') { film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
+  else if (e.t === 'land') { land = e.land; ground.blocks = land ? land.homes.map((h) => h.p) : []; if (mapOpen && session) drawMap(session); }
+  else if (e.t === 'opened') { const at: Vec = [e.at[0] + zoneSpot[0] - motion.pos[0], e.at[1] + zoneSpot[1] - motion.pos[1]]; sound.crateSound(len(at)); if (e.id === mine) { look(e.crate); buzz([15, 40, 30]); } else feed(`${nameOf(e.id)} opened a crate`); }
+  else if (e.t === 'took') { const [name] = itemName(e.item); if (e.id === mine) { sound.chime(true); buzz(20); notice(`Took ${name}`); } else feed(`${nameOf(e.id)} took ${name}`); }
+  else if (e.t === 'drop') { sound.planeSound(); notice('Supplies are coming down. Check your map', 3200); buzz([30, 60, 30]); }
+  else if (e.t === 'ring') { sound.dangerBeep(); notice(e.what === 'soon' ? 'The circle closes in 10 seconds' : 'The circle is closing', 2600); }
+  else if (e.t === 'start') { placed = ''; look(0); foes.length = 0; film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
   else if (e.t === 'over') { saveRecord(true); sound.chime(true); buzz(400); }
 }
 
@@ -706,7 +806,7 @@ function refresh() {
 function lobby(s: Session) {
   const m = s.match, all = Object.values(m.players), teams = m.mode === 'teams';
   const needScan = all.length > 2 && all.some((p) => !p.look) && !exact(s);
-  const zone = m.goal === 'zone', spot = needsSpot(m), unmarked = spot && all.some((p) => !p.placed), my = me();
+  const zone = m.goal === 'zone', last = m.goal === 'last', spot = needsSpot(m), unmarked = spot && all.some((p) => !p.placed), my = me();
   const uneven = teams && (!all.some((p) => p.team === 1) || !all.some((p) => p.team === 2));
   const why = all.length < 2 ? 'Waiting for another player' : uneven ? 'Each team needs a player' : needScan ? 'Scan every outfit first' : unmarked ? 'Everyone lines up their phone first' : '';
   const option = (label: string, a: string, on: boolean) => `<button class="quiet" data-act="${a}" aria-pressed="${on}">${label}</button>`;
@@ -716,21 +816,24 @@ function lobby(s: Session) {
     <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}${spot ? (p.placed ? ', lined up' : ', not lined up') : ''}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
     <p class="note">Scanning teaches the game who is who by clothing. With three or more players, wear clearly different colours.</p>
     <h3>The room</h3>${m.walls.length ? plan(m.walls) : ''}<p>${s.host ? (m.walls.length ? `${m.walls.length} walls marked. Grenades bounce off them, and they stop blasts.` : zone ? 'Mark where the zone is. You can also mark the walls, so grenades bounce off them.' : 'Mark your walls and grenades bounce off them and blasts stop at them. Takes a minute or two.') : spot || m.players.p1?.placed ? (my?.placed ? 'Your phone is lined up with the host’s.' : 'Stand where the host stood and line up your phone, so everyone’s walls are in the same place.') : 'The host can mark the walls here.'}</p>${s.host ? `<button class="${m.walls.length ? 'quiet' : ''}" style="margin-top:10px" data-act="setup:${my?.placed ? (m.walls.length ? 'people' : 'walls') : 'spot'}">${m.walls.length ? 'Change the room' : 'Set up the room'}</button>${m.walls.length ? '<button class="quiet" style="margin:10px 0 0 10px" data-act="wall:clear">Play without walls</button>' : ''}` : m.players.p1?.placed ? `<button class="${my?.placed ? 'quiet' : 'big'}" style="margin-top:10px" data-act="setup:spot">${my?.placed ? 'Line up again' : 'Line up my phone'}</button>` : ''}
-    <h3>Rules</h3><p>${zone ? `First to hold the zone for ${zoneTarget(m)} seconds wins. ` : ''}${teams ? 'At zero health you go down, and a teammate can get you up. ' : ''}You can come back ${RULES.lives} times. After that you are out for good. Wounds bleed until you bandage them, and lost health stays lost. Better aim pays more points.</p>${m.real || s.host ? `<p class="note" style="margin-top:8px">${m.real ? `This match is realistic. ${REAL.replace('Realistic: n', 'N')}` : REAL}.</p>` : ''}
+    <h3>Map</h3><p>${THEMES[m.theme]?.name ?? 'Whiteout'}. ${THEMES[m.theme]?.blurb ?? ''}${land ? `, over the real streets and houses around you` : ''}.${hasLoot(m) ? ' Crates with weapons, ammo and gear are scattered around.' : ''}</p>
+    ${s.host ? `<div class="row" style="margin-top:10px">${Object.entries(THEMES).map(([id, t]) => option(t.name, `theme:${id}`, m.theme === id)).join('')}</div>${m.walls.length ? '' : `<div class="row" style="margin-top:10px">${AREAS.map((a) => option(a.name, `area:${a.r}`, m.area === a.r)).join('')}</div>`}${last ? '' : `<div class="row" style="margin-top:10px">${option('Crates', 'loot:1', m.loot)}${option('No crates', 'loot:0', !m.loot)}</div>`}${m.indoor ? '' : motion.gps && my?.placed ? `<button class="quiet" style="margin-top:10px" data-act="place3d">${land ? 'Load the place again' : 'Load the real streets and houses'}</button><p class="note" style="margin-top:8px">Sends your location, rounded to about 10 m, to OpenStreetMap.</p>` : '<p class="note" style="margin-top:8px">Outdoors, turn on location and line up your phone, and you can load the real streets and houses.</p>'}` : ''}
+    <button class="quiet" style="margin-top:10px" data-act="map">See the map</button>
+    <h3>Rules</h3><p>${last ? 'One life and no shop. Everything comes from crates, and a circle closes in. ' : ''}${zone ? `First to hold the zone for ${zoneTarget(m)} seconds wins. ` : ''}${teams ? 'At zero health you go down, and a teammate can get you up. ' : ''}${last ? '' : `You can come back ${livesOf(m)} times. After that you are out for good. `}Wounds bleed until you bandage them, and lost health stays lost. Better aim pays more points.</p>${m.real || s.host ? `<p class="note" style="margin-top:8px">${m.real ? `This match is realistic. ${REAL.replace('Realistic: n', 'N')}` : REAL}.</p>` : ''}
     <h3>Location</h3>${motion.gps ? `<p>On, accurate to about ${Math.round(motion.gps.acc)} m.</p>` : `<button class="quiet" data-act="gps">Turn on location</button><p class="note" style="margin-top:8px">Grenades and incoming fire use it to know where everyone is. It is shared only with players in this match. Best outdoors.</p>`}
     <h3>Kill cam and watching</h3><p>${m.film ? 'On. If you knock someone out they see the last two seconds through your camera, and eliminated players can watch. Nothing is saved. You can stop sharing yours in Settings.' : 'Off. No camera pictures leave anyone’s phone.'}</p>${s.host ? `<div class="row" style="margin-top:10px">${option('On', 'film:1', m.film)}${option('Off', 'film:0', !m.film)}</div>` : ''}
-    ${s.host ? `<h3>Match</h3><div class="row" style="margin-bottom:10px">${option('Most points', 'goal:tags', !zone)}${option('Hold the zone', 'goal:zone', zone)}</div>${zone ? `<div class="row" style="margin-bottom:10px">${ZONE.sizes.map((n) => option(`${n * 2} m wide`, `radius:${n}`, m.radius === n)).join('')}</div>` : ''}<div class="row">${option('Everyone for themselves', 'mode:solo', !teams)}${option('Teams', 'mode:teams', teams)}</div><div class="row" style="margin-top:10px">${RULES.matchMinutes.map((n) => option(`${n} min`, `mins:${n}`, m.minutes === n)).join('')}</div><div class="row" style="margin-top:10px">${option('Standard rules', 'real:0', !m.real)}${option('Realistic rules', 'real:1', m.real)}</div>` : ''}
+    ${s.host ? `<h3>Match</h3><div class="row" style="margin-bottom:10px">${option('Most points', 'goal:tags', !zone && !last)}${option('Hold the zone', 'goal:zone', zone)}${option('Last one standing', 'goal:last', last)}</div>${zone ? `<div class="row" style="margin-bottom:10px">${ZONE.sizes.map((n) => option(`${n * 2} m wide`, `radius:${n}`, m.radius === n)).join('')}</div>` : ''}<div class="row">${option('Everyone for themselves', 'mode:solo', !teams)}${option('Teams', 'mode:teams', teams)}</div><div class="row" style="margin-top:10px">${RULES.matchMinutes.map((n) => option(`${n} min`, `mins:${n}`, m.minutes === n)).join('')}</div><div class="row" style="margin-top:10px">${option('Standard rules', 'real:0', !m.real)}${option('Realistic rules', 'real:1', m.real)}</div>` : ''}
     <div class="actions">${s.host ? `<button class="big" data-act="start" ${why ? 'disabled' : ''}>${why || 'Start match'}</button>` : '<p>The host starts the match.</p>'}<button class="quiet" data-act="page:settings">Settings</button><button class="quiet" data-act="leave">Leave</button></div>`);
 }
 
 function results(s: Session) {
   const list = ranking(s.match), teams = s.match.mode === 'teams', [a, b] = teamScores(s.match), my = me();
-  const title = practice ? (my?.dead ? 'Out of lives' : list.every((p) => p.id === s.me || p.dead) ? 'All drones destroyed' : s.match.goal === 'zone' && a >= zoneTarget(s.match) ? 'You held the zone' : 'Practice over') : teams ? (a === b ? 'Tie game' : `${a > b ? 'Orange' : 'Blue'} team wins`) : list[0]?.id === s.me ? 'You win' : `${esc(list[0]?.name ?? '')} wins`;
-  put($('results'), `<h2>${title}</h2>${teams ? `<p class="lead"><span class="t1">Orange ${a}</span>, <span class="t2">Blue ${b}</span>${s.match.goal === 'zone' ? ' seconds held' : ''}</p>` : ''}
+  const title = practice ? (my?.dead ? 'Out of lives' : list.every((p) => p.id === s.me || p.dead) ? (s.match.goal === 'last' ? 'Last one standing' : 'All drones destroyed') : s.match.goal === 'zone' && a >= zoneTarget(s.match) ? 'You held the zone' : 'Practice over') : teams ? (a === b ? 'Tie game' : `${a > b ? 'Orange' : 'Blue'} team wins`) : list[0]?.id === s.me ? 'You win' : `${esc(list[0]?.name ?? '')} wins`;
+  put($('results'), `<h2>${title}</h2>${teams ? `<p class="lead"><span class="t1">Orange ${a}</span>, <span class="t2">Blue ${b}</span>${s.match.goal === 'zone' ? ' seconds held' : s.match.goal === 'last' ? ' left standing' : ''}</p>` : ''}
     <table><thead><tr><th>Player</th>${s.match.goal === 'zone' ? '<th>In zone</th>' : ''}<th>Score</th><th>Tags</th><th>Outs</th><th>Accuracy</th></tr></thead><tbody>${list.filter((p) => !drones.has(p.id) || !practice).map((p) => `<tr class="${p.id === s.me ? 'me' : ''}"><td>${esc(p.name)}</td>${s.match.goal === 'zone' ? `<td>${Math.floor(p.zoneMs / 1000)} s</td>` : ''}<td>${p.score}</td><td>${p.tags}</td><td>${p.outs}</td><td>${p.shots ? Math.round((p.hits / p.shots) * 100) : 0}%</td></tr>`).join('')}</tbody></table>
     ${my ? `<h3>Your shooting</h3><ul class="stats">${[['Level', levelOf(my.score)], ['Hits', `${my.hits} of ${my.shots}`], ['Most in a row', my.bestStreak], ['Longest hit', my.longest ? `${my.longest.toFixed(0)} m` : '0 m'], ['Headshot tags', my.headshots]].map(([k, v]) => `<li>${k}<b>${v}</b></li>`).join('')}</ul>
     <h3>Where your hits landed</h3><ul class="stats">${ZONE_ORDER.map((z) => `<li>${ZONES[z].name}<b>${my.zones[z]}</b></li>`).join('')}</ul>` : ''}
-    <div class="actions">${practice || s.host ? `<button class="big" data-act="again">Play again</button>` : '<p>The host can start another match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
+    <div class="actions">${practice || !my || my.score <= 0 ? '' : placed ? `<p>${placed}</p>` : `<button data-act="post">Post my score to the world board</button><p class="note" style="margin:0">Shows your player name and this match’s numbers to everyone.</p>`}${practice || s.host ? `<button class="big" data-act="again">Play again</button>` : '<p>The host can start another match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
 }
 
 function drawAmmo() {
@@ -771,7 +874,8 @@ function hud(s: Session) {
   else if (s.match.goal === 'zone') put($('scoreline'), `Held ${heldBy(s.match, teamOf(p))}/${zoneTarget(s.match)} s<br>Score ${p.score}`);
   else put($('scoreline'), `Score ${p.score}<br>Tags ${p.tags}`);
   const level = levelOf(p.score), next = LEVELS[level];
-  put($('standing'), `Level ${level}${next ? ` <small>${next - p.score} to go</small>` : ''}<br>${p.outs >= RULES.lives ? 'Last life' : `Lives ${RULES.lives - p.outs}`}`);
+  put($('standing'), `Level ${level}${next ? ` <small>${next - p.score} to go</small>` : ''}<br>${s.match.goal === 'last' ? `${Object.values(s.match.players).filter((q) => !q.dead).length} left` : p.outs >= RULES.lives ? 'Last life' : `Lives ${RULES.lives - p.outs}`}`);
+  $('shopbtn').hidden = s.match.goal === 'last';
   if (shopOpen) drawShop();
 }
 
@@ -831,12 +935,14 @@ document.addEventListener('click', (e) => {
   if (a === 'gun') showcase(Number(arg));
   if (a === 'set') { const [k, v] = arg.split(':'); set(k, v); applySettings(); put($('pagebody'), PAGES.settings.html()); document.querySelector<HTMLElement>(`[data-act="set:${k}:${v}"]`)?.focus({ preventScroll: true }); buzz(15); }
   if (a === 'forget') { if (b.dataset.sure) { clearRecord(); put($('pagebody'), PAGES.record.html()); toast('Record cleared'); } else { b.dataset.sure = '1'; b.textContent = 'Tap again to clear it for good'; } }
+  if (a === 'board') void openBoard((arg || 'tags') as board.Goal);
+  if (a === 'boardforget') void board.forget().then(() => { toast('Your scores are off the board'); return openBoard(boardGoal); }, () => toast('The board did not answer. Try again'));
   if (a === 'install') void installer?.prompt();
   if (!s) return;
   if (a === 'leave') leaveMatch();
   if (a === 'mode') s.direct((m) => setMode(m, arg as 'solo' | 'teams'));
   if (a === 'real') s.direct((m) => { m.real = arg === '1'; });
-  if (a === 'goal') s.direct((m) => { m.goal = arg === 'zone' ? 'zone' : 'tags'; });
+  if (a === 'goal') s.direct((m) => { m.goal = arg === 'zone' || arg === 'last' ? arg : 'tags'; });
   if (a === 'radius') s.direct((m) => { m.radius = Number(arg); });
   if (a === 'place') placeZone();
   if (a === 'fresh') placeZone(true);
@@ -847,8 +953,17 @@ document.addEventListener('click', (e) => {
   if (a === 'testthrow') testThrow();
   if (a === 'wall') { sentWhere = 0; tellWhere(performance.now()); buzz(40); const at = arg === 'corner' ? pointedAt() : null; if (arg !== 'corner' || at) s.send({ t: 'wall', do: arg as 'corner', ...(at ? { at, low: lowCover } : {}) }); }
   if (a === 'auto') findWalls(arg);
+  if (a === 'map') openMap(!mapOpen);
+  if (a === 'theme') { s.direct((m) => { m.theme = THEMES[arg] ? arg : 'frost'; }); if (mapOpen) drawMap(s); }
+  if (a === 'loot') s.direct((m) => { m.loot = arg === '1'; });
+  if (a === 'area') s.direct((m) => { m.area = Number(arg); });
+  if (a === 'place3d') void loadPlace();
+  if (a === 'crate') { const c = s.match.crates.find((x) => x.id === Number(arg)); sentWhere = 0; tellWhere(performance.now()); if (c?.openAt) look(c.id); else s.send({ t: 'open', crate: Number(arg) }); }
+  if (a === 'take' && looting) s.send({ t: 'take', crate: looting, item: arg as BuyId });
+  if (a === 'crateclose') look(0);
   if (a === 'watch') watch(Number(arg));
   if (a === 'film') s.direct((m) => { m.film = arg === '1'; });
+  if (a === 'post') void postScore();
   if (a === 'giveup') s.send({ t: 'giveup' });
   if (a === 'mins') s.direct((m) => { m.minutes = Number(arg); });
   if (a === 'team') s.send({ t: 'team', team: me()?.team === 1 ? 2 : 1 });
@@ -877,7 +992,8 @@ function frame() {
   if (r.on) { r.frame(eyeLevel()); motion.tracked(r.pos, r.look); view.tall = r.tall; view.fx.sees = r.hasDepth; }
   motion.frame();
   if (s && practice && drones.size) runDrones();
-  if (s) { tellWhere(now); const near = view.runGrenades(motion.pos); if (screenName === 'play') warn(near, now); view.runPosts(motion.pos); }
+  if (s) { tellWhere(now); const near = view.runGrenades(motion.pos); if (screenName === 'play') warn(near, now); view.runPosts(motion.pos);
+    const m = s.match, live = screenName === 'play' && (me()?.placed || m.still); view.runCrates(live && hasLoot(m) ? m.crates : [], zoneSpot, s.now()); view.runRing(live ? m.ring : null, zoneSpot, now); }
   if (r.on) learn(now);
   if (cooking && inHand) view.showArc(fly(inHand, motion.yaw, launchNow(), roomHere()), inHand);
   if (screenName === 'setup' && s) aimSetup(s);
@@ -907,7 +1023,7 @@ function everySoOften(s: Session) {
   const faint = !p.outUntil && p.health <= 30; document.body.classList.toggle('faint', faint);
   if (faint && performance.now() > beatAt) { beatAt = performance.now() + 560 + p.health * 14; sound.heartbeat(); }
   $('tense').style.opacity = String(Math.min(0.75, view.rattled * 0.6));
-  crouch(); steadiness(p, performance.now()); hud(s); drawGoal(s, p); drawRevive(s, p); drawFilm(s, p);
+  crouch(); steadiness(p, performance.now()); hud(s); drawGoal(s, p); drawLoot(s, p); drawNav(s, p); view.setAir(settings.weather ? s.match.theme : null); document.body.style.setProperty('--wash', settings.weather ? themeOf(s.match.theme).wash : 'transparent'); drawRevive(s, p); drawFilm(s, p);
   const left = Math.max(0, Math.ceil((s.match.endsAt - s.now()) / 1000));
   $('clock').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   const out = p.outUntil > 0; $('out').hidden = !out;
@@ -959,5 +1075,5 @@ applySettings();
 showcase(0);
 show('home');
 view.run(frame);
-if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, who, farTo } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');

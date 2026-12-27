@@ -10,6 +10,8 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 - Incoming fire and grenades are drawn from where the other player really is.
 - Solo or team matches for up to 8 players, and practice against AR drones on your own.
 - Full AR on Android phones with Google Play Services for AR: the phone tracks its real position, sees distances, finds the floor and walls, and lets drones and players hide behind real things. Other phones use a simpler mode.
+- Crates to open and share, supply drops, a compass, a live map in four looks, and a last one standing mode with a closing circle.
+- A world leaderboard you only join by tapping Post.
 
 ## How it works
 
@@ -51,6 +53,10 @@ On a computer: move the mouse to look, click to shoot, right-click to aim, R rel
 - Score raises your level during the match. Levels unlock weapons and let you carry a little more.
 - Guns, rounds, armor and grenades all weigh something. Over the limit you can't buy; close to it you reload slower and shake more. Packs from the shop raise the limit.
 - Moving and arm or leg wounds spoil your aim. Vests cover the chest and gut only, and heavy rounds get through more.
+- Crates (`src/loot.ts`, `src/crate3d.ts`): an open crate shows on everyone's map, and what you leave behind stays for the next player. Found guns need no level but still weigh the same.
+- Last one standing: one life, no shop, and a circle that closes in stages. Anyone out for good leaves their gear in a crate.
+- Map (`src/map.ts`, `src/land.ts`): indoors it is drawn from the marked walls. Outdoors the host can load real streets and buildings from OpenStreetMap, which sends the location rounded to about 10 m to its Overpass service. Map data © OpenStreetMap contributors, ODbL.
+- Leaderboard (`src/board.ts`): posting sends the player name and that match's numbers to a Supabase function, which keeps one best score per phone and match type. Points and totals stay on the phone. Scores come from the phone, so a determined cheat could post a false one within the limits.
 
 The numbers are in `src/catalog.ts` and `src/field.ts`.
 

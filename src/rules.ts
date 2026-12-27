@@ -5,6 +5,8 @@ import {
 } from './catalog';
 import { KINDS, THROW, THROWN, type Kind, type Cover, type Vec, type Wall, type Where } from './field';
 import type { Flight } from './flight';
+import type { Land } from './land';
+import { fill, LOOT, newRing, placeCrate, reachOf, runRing, STAGES, type Crate, type Ring } from './loot';
 
 export interface Ammo { mag: number; reserve: number }
 export interface Player {
@@ -60,6 +62,7 @@ export interface Player {
   bestStreak: number;
   longest: number; // metres
   zones: Record<Zone, number>; // where their shots landed
+  ringAt: number; // when the circle last hurt them, 0 = inside it
   dryAt: number; // when they ran out of rounds and money
 }
 
@@ -68,7 +71,10 @@ export interface Zoned { holder: string; taking: string; progress: number; fough
 export const sideOf = (p: Player) => String(p.team || p.id);
 export const zoneTarget = (m: Match) => m.minutes * ZONE.secondsPerMinute; // seconds needed to win
 /** Everyone marks one shared spot when the match needs to know where people are. */
-export const needsSpot = (m: Match) => m.goal === 'zone' || m.useWalls;
+export const needsSpot = (m: Match) => m.goal !== 'tags' || m.useWalls || m.loot;
+/** Last one standing gives you one life. Teammates can still get you up. */
+export const livesOf = (m: Match) => (m.goal === 'last' ? 0 : RULES.lives);
+export const hasLoot = (m: Match) => m.loot || m.goal === 'last';
 const freshZone = (now: number): Zoned => ({ holder: '', taking: '', progress: 0, fought: false, at: now, held: {} });
 
 export interface Match {
@@ -76,7 +82,13 @@ export interface Match {
   mode: 'solo' | 'teams';
   real: boolean; // realistic rules
   film: boolean; // kill cam and watching others
-  goal: 'tags' | 'zone';
+  goal: 'tags' | 'zone' | 'last';
+  loot: boolean; // crates to open
+  crates: Crate[];
+  nextCrate: number; nextDrop: number; crateNo: number;
+  area: number; // metres from the marked spot, when there are no walls
+  ring: Ring | null;
+  theme: string; // how the map and the air look
   useWalls: boolean; // there are marked walls, which stop blasts
   indoor: boolean; // a ceiling, and no GPS
   facing: number | null; // the direction the host faced when marking the spot. Everyone else faces the same thing
@@ -108,6 +120,8 @@ export type Action =
   | { t: 'watch'; id: string }
   | { t: 'place'; yaw?: number; fresh?: boolean } // standing at the marked spot, which is the middle of the zone if there is one; the host's Field handles it
   | { t: 'wall'; do: 'corner' | 'stop' | 'undo' | 'clear' | 'set'; at?: Vec; low?: boolean; walls?: Wall[] } // host only, also handled there
+  | { t: 'open'; crate: number }
+  | { t: 'take'; crate: number; item: BuyId }
   | { t: 'duck'; on: boolean }
   | { t: 'sell'; weapon: WeaponId }
   | { t: 'hold'; weapon: WeaponId }
@@ -115,7 +129,7 @@ export type Action =
 export type BuyId = `gun:${WeaponId}` | `ammo:${WeaponId}` | `armor:${ArmorId}` | `power:${PowerId}` | 'bandage' | 'rig' | `throw:${Kind}` | `part:${PartId}`;
 
 export type GameEvent =
-  | { t: 'hit'; from: string; to: string; damage: number; zone: Zone; armor: boolean; out: boolean; weapon: WeaponId | Kind; points: number; streak: number; cause?: 'bleed'; ducked?: boolean }
+  | { t: 'hit'; from: string; to: string; damage: number; zone: Zone; armor: boolean; out: boolean; weapon: WeaponId | Kind; points: number; streak: number; cause?: 'bleed' | 'ring'; ducked?: boolean }
   | { t: 'level'; id: string; level: number }
   | { t: 'dressed'; id: string }
   | { t: 'down'; id: string; rel?: Record<string, Vec> }
@@ -133,10 +147,15 @@ export type GameEvent =
   | { t: 'back'; id: string; left: number }
   | { t: 'bought'; id: string; item: BuyId }
   | { t: 'refused'; id: string; why: string }
+  | { t: 'opened'; id: string; crate: number; at: Vec }
+  | { t: 'took'; id: string; crate: number; item: BuyId }
+  | { t: 'drop'; crate: number; at: Vec }
+  | { t: 'ring'; stage: number; what: 'soon' | 'moving' }
+  | { t: 'land'; land: Land | null }
   | { t: 'start' }
   | { t: 'over' };
 
-export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
+export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', loot: false, crates: [], nextCrate: 0, nextDrop: 0, crateNo: 0, area: 14, ring: null, theme: 'frost', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
 
 const starterGuns = (): Player['guns'] => ({ pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } });
 
@@ -145,7 +164,7 @@ function freshStats() {
     health: RULES.health, armor: 0, points: RULES.startPoints, score: 0, tags: 0, outs: 0, shots: 0, hits: 0,
     headshots: 0, guns: starterGuns(), held: 'pistol' as WeaponId, nextShotAt: 0, reloadUntil: 0, outUntil: 0,
     safeUntil: 0, dead: false, bleed: 0, bledAt: 0, bledBy: '', hurtArm: false, hurtLeg: false, bandages: RULES.startBandages, parts: Object.fromEntries(PART_ORDER.map((k) => [k, PARTS[k].start])) as Record<PartId, number>, busy: 'dress' as Player['busy'], busyUntil: 0, downAt: 0, upAt: 0, helpUntil: 0, fair: false, helping: '', helpAt: 0, zoneMs: 0, watching: '', downWalk: -1, warned: false, pulls: 0, fellAt: 0, rig: 0,
-    streak: 0, bestStreak: 0, longest: 0, zones: Object.fromEntries(ZONE_ORDER.map((z) => [z, 0])) as Record<Zone, number>, dryAt: 0, powers: {}, throws: Object.fromEntries(KINDS.map((k) => [k, THROWN[k].start])) as Record<Kind, number>, nextThrowAt: 0,
+    ringAt: 0, streak: 0, bestStreak: 0, longest: 0, zones: Object.fromEntries(ZONE_ORDER.map((z) => [z, 0])) as Record<Zone, number>, dryAt: 0, powers: {}, throws: Object.fromEntries(KINDS.map((k) => [k, THROWN[k].start])) as Record<Kind, number>, nextThrowAt: 0,
   };
 }
 
@@ -181,11 +200,44 @@ export function start(m: Match, now: number): GameEvent[] {
   m.now = now;
   m.endsAt = now + m.minutes * 60000;
   m.zone = freshZone(now);
+  const r = reachOf(m.useWalls ? m.walls : [], m.area);
+  m.crates = []; m.crateNo = 0; m.nextCrate = now + LOOT.aroundMs; m.nextDrop = now + LOOT.dropMs * 0.6;
+  m.ring = m.goal === 'last' ? newRing(r, now, m.minutes * 60000) : null;
   for (const id of Object.keys(m.players)) {
     if (!m.players[id].online) { delete m.players[id]; continue; }
     Object.assign(m.players[id], freshStats(), { safeUntil: now + RULES.spawnShieldMs });
   }
+  if (hasLoot(m)) for (let n = Object.keys(m.players).length + (r > 10 ? 4 : 1); n > 0; n--) addCrate(m, now, false);
   return [{ t: 'start' }];
+}
+/** Main can say where a crate may stand: practice checks the real room, and matches keep them out of buildings. */
+export const ground: { ok?: (p: Vec) => boolean; blocks: Vec[][] } = { blocks: [] };
+export function addCrate(m: Match, now: number, drop: boolean): Crate | null {
+  const walls = m.useWalls ? m.walls : [], full = reachOf(walls, m.area), g = m.ring;
+  const at = placeCrate({ walls, r: g ? Math.min(full, g.to.r) : full, at: g && g.stage > 0 ? g.to.at : undefined, taken: m.crates.map((c) => c.at), blocks: ground.blocks, ok: ground.ok });
+  if (!at) return null;
+  const c: Crate = { id: ++m.crateNo, at, drop, items: fill(drop), openAt: 0, by: '', landAt: drop ? now + LOOT.fallMs : 0, emptyAt: 0 };
+  m.crates.push(c); return c;
+}
+function runLoot(m: Match, now: number, out: GameEvent[]) {
+  m.crates = m.crates.filter((c) => !c.emptyAt || now - c.emptyAt < LOOT.clearMs);
+  const full = m.crates.filter((c) => !c.emptyAt).length, want = Object.values(m.players).filter((p) => !p.dead).length + 2;
+  if (now >= m.nextCrate) { m.nextCrate = now + LOOT.aroundMs; if (full < want) addCrate(m, now, false); }
+  if (now >= m.nextDrop) { m.nextDrop = now + LOOT.dropMs; const c = full < 14 && addCrate(m, now, true); if (c) out.push({ t: 'drop', crate: c.id, at: c.at }); }
+}
+/** Rough tracking gets the benefit of the doubt. */
+export const outsideRing = (m: Match, id: string) => { const s = m.spots[id], g = m.ring; return !!s && !!g && Math.hypot(s[0] - g.at[0], s[1] - g.at[1]) > g.r + (s[2] < 1 ? 0.15 : 2.5); };
+function runCircle(m: Match, now: number, out: GameEvent[]) {
+  const was = m.ring!, walls = m.useWalls ? m.walls : [], moving = now >= was.moveAt;
+  if (moving && m.now < was.moveAt) out.push({ t: 'ring', stage: was.stage, what: 'moving' });
+  if (now >= was.moveAt - 10000 && m.now < was.moveAt - 10000) out.push({ t: 'ring', stage: was.stage, what: 'soon' });
+  m.ring = runRing(was, now, m.minutes * 60000, reachOf(walls, m.area) * 1.12 + 0.4);
+  for (const p of Object.values(m.players)) {
+    if (p.outUntil || p.dead || !p.online || p.safeUntil > now || !outsideRing(m, p.id)) { p.ringAt = 0; continue; }
+    if (p.ringAt) p.health -= (STAGES[m.ring.stage].hurt * Math.min(500, now - p.ringAt)) / 1000;
+    p.ringAt = now;
+    if (p.health <= 0) out.push(...knockOut(m, p, now, false), { t: 'hit', from: p.id, to: p.id, damage: 0, zone: 'chest', armor: false, out: true, weapon: 'pistol', points: 0, streak: 0, cause: 'ring' });
+  }
 }
 
 export const powered = (p: Player, id: PowerId, now: number) => (p.powers[id] ?? 0) > now;
@@ -228,9 +280,11 @@ const canHit = (m: Match, a: Player, b: Player) => areEnemies(a, b) || (m.real &
 
 /** Moves the clock: reloads finish, players come back, the match ends. */
 export function tick(m: Match, now: number): GameEvent[] {
-  m.now = now;
   const out: GameEvent[] = [];
+  if (m.phase === 'live' && m.ring) runCircle(m, now, out);
+  m.now = now;
   if (m.phase !== 'live') return out;
+  if (hasLoot(m)) runLoot(m, now, out);
   for (const p of Object.values(m.players)) {
     if (p.dead) continue;
     if (p.bleed && !p.outUntil) {
@@ -244,7 +298,7 @@ export function tick(m: Match, now: number): GameEvent[] {
         continue;
       }
     }
-    if (p.helpUntil && !helperOf(m, p) && (now >= p.helpUntil || !mates(m, p).length)) loseLife(p, now);
+    if (p.helpUntil && !helperOf(m, p) && (now >= p.helpUntil || !mates(m, p).length)) loseLife(m, p, now);
     if (p.busyUntil && p.busy === 'revive' && (now - p.helpAt > REVIVE.staleMs || !m.players[p.helping]?.helpUntil)) p.busyUntil = 0;
     if (p.busyUntil && now >= p.busyUntil) {
       p.busyUntil = 0;
@@ -266,10 +320,10 @@ export function tick(m: Match, now: number): GameEvent[] {
       // Nobody comes back without a way to shoot.
       p.guns.pistol!.mag = WEAPONS.pistol.mag;
       p.bandages = Math.max(p.bandages, 1);
-      out.push({ t: 'back', id: p.id, left: RULES.lives - p.outs });
+      out.push({ t: 'back', id: p.id, left: livesOf(m) - p.outs });
     }
     // No rounds and no money would leave them stuck, so a few loose rounds turn up.
-    const dry = !p.outUntil && p.points < WEAPONS.pistol.ammoPrice && Object.values(p.guns).every((g) => g.mag + g.reserve <= 0);
+    const dry = !p.outUntil && (m.goal === 'last' || p.points < WEAPONS.pistol.ammoPrice) && Object.values(p.guns).every((g) => g.mag + g.reserve <= 0);
     if (!dry) p.dryAt = 0;
     else if (!p.dryAt) p.dryAt = now;
     else if (now - p.dryAt >= RULES.scrapMs) { p.guns.pistol!.reserve += RULES.scrapRounds; p.dryAt = 0; out.push({ t: 'found', id: p.id, rounds: RULES.scrapRounds }); }
@@ -319,7 +373,7 @@ export function footsteps(m: Match, id: string, walked: number, now: number): Ga
   if (m.phase !== 'live' || !p?.helpUntil || now - p.fellAt < FAIR.graceMs) return []; // time to stop running
   if (p.downWalk < 0) p.downWalk = walked;
   const metres = walked - p.downWalk;
-  if (metres >= FAIR.metres) { loseLife(p, now); return [{ t: 'foul', id, why: 'walk', warning: false }]; }
+  if (metres >= FAIR.metres) { loseLife(m, p, now); return [{ t: 'foul', id, why: 'walk', warning: false }]; }
   if (metres >= FAIR.warnAt && !p.warned) { p.warned = true; return [{ t: 'foul', id, why: 'walk', warning: true }]; }
   return [];
 }
@@ -330,17 +384,22 @@ export const helperOf = (m: Match, p: Player) => Object.values(m.players).find((
 /** Out of health. With a teammate around you go down and can be helped; otherwise it costs a life. */
 function knockOut(m: Match, p: Player, now: number, fair: boolean): GameEvent[] {
   p.health = 0; p.bleed = 0; p.hurtArm = p.hurtLeg = false; p.busyUntil = 0; p.downAt = 0; p.reloadUntil = 0; p.powers = {}; p.streak = 0; p.downWalk = -1; p.warned = false; p.pulls = 0; p.fellAt = now;
-  if (!mates(m, p).length) { loseLife(p, now); return []; }
+  if (!mates(m, p).length) { loseLife(m, p, now); return []; }
   p.fair = fair;
   p.helpUntil = now + REVIVE.waitMs;
   p.outUntil = 1e15; // out of the fight until helped up or the wait ends
   return [{ t: 'down', id: p.id }];
 }
-function loseLife(p: Player, now: number) {
+function loseLife(m: Match, p: Player, now: number) {
   p.helpUntil = 0;
   p.outs++;
-  p.dead = p.outs > RULES.lives;
+  p.dead = p.outs > livesOf(m);
   p.outUntil = p.dead ? 1e15 : now + RULES.respawnMs;
+  // Out for good in last one standing: whatever they carried stays where they fell.
+  const at = m.spots[p.id]; if (!p.dead || m.goal !== 'last' || !at) return;
+  const items: BuyId[] = (Object.keys(p.guns) as WeaponId[]).filter((g) => g !== 'pistol').flatMap((g): BuyId[] => [`gun:${g}`, `ammo:${g}`]);
+  items.push('ammo:pistol'); if (p.bandages) items.push('bandage'); for (const k of ['frag', 'flash'] as const) if (p.throws[k]) items.push(`throw:${k}`);
+  m.crates.push({ id: ++m.crateNo, at: [at[0], at[1]], drop: false, items: items.slice(0, 6), openAt: now, by: p.id, landAt: 0, emptyAt: 0 });
 }
 
 export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
@@ -353,6 +412,7 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
   if (m.phase !== 'live') return [];
   if (a.t === 'watch') { if (a.id === '' || mayWatch(m, p, m.players[a.id])) p.watching = a.id; return []; }
   if (p.dead) return [];
+  if (a.t === 'buy' && m.goal === 'last') return refuse('Everything comes from crates in this match');
   if (a.t === 'buy') return buy(p, a.item, now, refuse);
   if (a.t === 'sell') {
     if (a.weapon === 'pistol' || !p.guns[a.weapon]) return [];
@@ -361,7 +421,7 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
     if (p.held === a.weapon) { p.held = 'pistol'; p.reloadUntil = 0; }
     return [];
   }
-  if (a.t === 'giveup') { if (p.helpUntil) loseLife(p, now); return []; }
+  if (a.t === 'giveup') { if (p.helpUntil) loseLife(m, p, now); return []; }
   if (a.t === 'pull') {
     if (!p.outUntil || p.dead || now - p.fellAt < FAIR.graceMs || p.pulls >= FAIR.pulls) return []; // called out once per time out
     p.pulls++;
@@ -390,6 +450,17 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
     if (!a.on) { if (p.downAt) { p.downAt = 0; p.upAt = now; } }
     else if (!p.downAt && now - p.upAt >= DUCK.restMs) p.downAt = now;
     return [];
+  }
+  if (a.t === 'open' || a.t === 'take') {
+    const c = m.crates.find((x) => x.id === a.crate), s = m.spots[id]; if (!c || now < c.landAt) return [];
+    if (!m.still && (!s || Math.hypot(c.at[0] - s[0], c.at[1] - s[1]) > (s[2] < 1 ? LOOT.reach : LOOT.rough) + 0.5)) return refuse('Get closer to the crate');
+    if (a.t === 'open') { if (c.openAt) return []; c.openAt = now; c.by = id; pay(p, 5, []); return [{ t: 'opened', id, crate: c.id, at: c.at }]; }
+    const n = c.items.indexOf(a.item); if (n < 0) return refuse('Somebody else got it');
+    if (!c.openAt || now - c.openAt < LOOT.liftMs) return [];
+    const why = cantTake(p, a.item, now); if (why) return refuse(why);
+    c.items.splice(n, 1); if (!c.items.length) c.emptyAt = now;
+    give(p, a.item, now);
+    return [{ t: 'took', id, crate: c.id, item: a.item }];
   }
   if (a.t === 'make') {
     if (busy) return [];
@@ -556,13 +627,31 @@ export function cantBuy(p: Player, item: BuyId, now: number): string | null {
   return null;
 }
 
+/** Why this player can't pick this up, or null. Found things need no level and no points, but they still weigh something. */
+export function cantTake(p: Player, item: BuyId, now: number): string | null {
+  const [kind, id] = item.split(':'), have = kind === 'gun' && p.guns[id as WeaponId], w = WEAPONS[id as WeaponId];
+  if (kind === 'ammo' && !p.guns[id as WeaponId]) return `You need the ${w.name}`;
+  if (kind === 'armor' && p.armor >= ARMOR[id as ArmorId].amount) return 'Already wearing better';
+  if (kind === 'power' && powered(p, id as PowerId, now)) return 'Already active';
+  if (item === 'bandage' && p.bandages >= BANDAGE.max) return 'Bandages full';
+  if (kind === 'throw' && onBelt(p) >= THROW.belt) return 'Belt full';
+  if (kind === 'part' && p.parts[id as PartId] >= PARTS[id as PartId].max) return 'Full';
+  const kg = have ? w.crate * w.roundKg : weightOf(item, p), over = loadOf(p) + kg - carryLimit(p);
+  return over > 0.001 && kg > 0 ? `${Math.max(0.1, over).toFixed(1)} kg too heavy` : null;
+}
+
 function buy(p: Player, item: BuyId, now: number, refuse: (why: string) => GameEvent[]): GameEvent[] {
   if (typeof item !== 'string') return [];
   const why = cantBuy(p, item, now);
   if (why) return refuse(why);
   p.points -= priceOf(item, p);
+  give(p, item, now);
+  return [{ t: 'bought', id: p.id, item }];
+}
+function give(p: Player, item: BuyId, now: number) {
   const [kind, id] = item.split(':');
-  if (kind === 'gun') {
+  if (kind === 'gun' && p.guns[id as WeaponId]) p.guns[id as WeaponId]!.reserve += WEAPONS[id as WeaponId].crate; // already have one: its rounds
+  else if (kind === 'gun') {
     const w = WEAPONS[id as WeaponId];
     p.guns[w.id] = { mag: w.mag, reserve: w.reserve };
     p.held = w.id;
@@ -577,14 +666,16 @@ function buy(p: Player, item: BuyId, now: number, refuse: (why: string) => GameE
   else if (kind === 'part') p.parts[id as PartId]++;
   else if (item === 'rig') p.rig++;
   else p.bandages++;
-  return [{ t: 'bought', id: p.id, item }];
 }
 
 export const heldBy = (m: Match, side: string) => Math.floor((m.zone.held[side] ?? 0) / 1000);
-export const ranking = (m: Match) => Object.values(m.players).sort((a, b) => (m.goal === 'zone' && m.mode === 'solo' ? heldBy(m, sideOf(b)) - heldBy(m, sideOf(a)) : 0) || b.score - a.score || a.outs - b.outs);
+/** Longest alive first, in last one standing. */
+const stood = (p: Player) => (p.dead ? p.fellAt : Infinity);
+export const ranking = (m: Match) => Object.values(m.players).sort((a, b) => (m.goal === 'last' && stood(a) !== stood(b) ? stood(b) - stood(a) : 0) || (m.goal === 'zone' && m.mode === 'solo' ? heldBy(m, sideOf(b)) - heldBy(m, sideOf(a)) : 0) || b.score - a.score || a.outs - b.outs);
 /** Points for each team, or seconds held in a zone match. */
 export function teamScores(m: Match): [number, number] {
   if (m.goal === 'zone') return [heldBy(m, '1'), heldBy(m, '2')];
+  if (m.goal === 'last') { const left = (t: number) => Object.values(m.players).filter((p) => p.team === t && !p.dead).length; return [left(1), left(2)]; }
   const sum = (t: number) => Object.values(m.players).filter((p) => p.team === t).reduce((n, p) => n + p.score, 0);
   return [sum(1), sum(2)];
 }

@@ -2,6 +2,7 @@
 // PeerJS's free public service only introduces the phones to each other.
 import Peer, { type DataConnection } from 'peerjs';
 import { ZONE } from './catalog';
+import type { Land } from './land';
 import { MAX_PIC, picture, type Pic } from './film';
 import { Field, type Vec } from './field';
 import { CEILING, LOW } from './flight';
@@ -69,7 +70,9 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
       c.send({ t: 'pic', ...pic } satisfies ToPlayer);
     }
   };
-  const apply = (e: GameEvent[]) => { for (const x of e) if (x.t === 'hit' && x.out && x.from !== x.to) owed.set(`${x.from}|${x.to}`, now() + 6000);
+  let land: Land | null = null; // too big to send with every update, so it goes once to each phone
+  const apply = (e: GameEvent[]) => { for (const x of e) if (x.t === 'land') land = x.land;
+    for (const x of e) if (x.t === 'hit' && x.out && x.from !== x.to) owed.set(`${x.from}|${x.to}`, now() + 6000);
     for (const x of e) if (x.t === 'down') x.rel = field.seenBy(x.id, Object.keys(m.players), now()); queue.push(...e); if (e.length) h.events(e); share(); h.changed(); };
 
   const heard = new Map<string, number>(); // when each phone last spoke, so locked phones drop out
@@ -80,7 +83,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     if (a.t === 'throw') { if (useThrow(m, id, a.kind, now())) apply([field.toss(a.kind, id, a.yaw, a.launch, ids, now())]); return; }
     if (a.t === 'place') {
       // Before the match the host can move the zone, and then everyone marks it again. During it, only a phone that lost its place may.
-      if (m.phase === 'lobby') { if (id === 'p1' && a.fresh) { field.unmark(); m.walls = []; m.corner = null; m.useWalls = false; m.facing = null; for (const p of Object.values(m.players)) p.placed = false; } } else if (m.phase !== 'live' || field.marked(id)) return;
+      if (m.phase === 'lobby') { if (id === 'p1' && a.fresh) { field.unmark(); m.walls = []; m.corner = null; m.useWalls = false; m.facing = null; for (const p of Object.values(m.players)) p.placed = false; if (land) apply([{ t: 'land', land: null }]); } } else if (m.phase !== 'live' || field.marked(id)) return;
       if (id === 'p1' && m.phase === 'lobby' && typeof a.yaw === 'number' && Number.isFinite(a.yaw)) m.facing ??= a.yaw;
       field.mark(id); m.players[id].placed = true; apply([]); return;
     }
@@ -175,7 +178,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
         heard.set(id, now());
         c.send({ t: 'welcome', id } satisfies ToPlayer);
         const looks = { ...m, now: now() };
-        c.send({ t: 'state', m: looks, e: [] } satisfies ToPlayer);
+        c.send({ t: 'state', m: looks, e: land ? [{ t: 'land', land }] : [] } satisfies ToPlayer);
         apply([]);
       } else if (msg?.t === 'act' && id && msg.a) handle(id, msg.a);
       else if (msg?.t === 'pic' && id) passOn(id, msg.to, msg.kind, msg.n, msg.of, msg.jpg);

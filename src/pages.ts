@@ -24,9 +24,11 @@ const settingsPage = () => `
   ${row('Share my camera in matches', 'For the kill cam and for eliminated players who are watching. Small pictures go only to players in your match and are never saved', onOff('film'))}
   ${row('Battery saver', 'Draws at a lower resolution. Helps if the phone gets hot or slow', onOff('battery'))}
   ${row('Full AR', 'On Android phones that support it, the phone tracks where it really is, so things stay put as you walk around. iPhones use the simpler mode', onOff('ar'))}
+  ${row('Weather', 'Snow, sand, rain or ash in the air, to suit the match’s map', onOff('weather'))}
   <h3>Practice</h3>
   ${row('Drones', 'How often they fire and hit', pick('drones', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']]))}
-  ${row('Game', 'Shoot all the drones, or hold a zone while they drift through it', pick('game', [['tags', 'Shoot drones'], ['zone', 'Hold the zone']]))}
+  ${row('Game', 'Shoot all the drones, or hold a zone while they drift through it', pick('game', [['tags', 'Shoot drones'], ['zone', 'Hold the zone'], ['last', 'Last one standing']]))}
+  ${row('Look', 'How the map and the weather look in practice', pick('theme', [['frost', 'Whiteout'], ['dust', 'Dust Bowl'], ['neon', 'Night Shift'], ['toxic', 'Fallout']]))}
   ${row('Rules', REAL, pick('rules', [['standard', 'Standard'], ['realistic', 'Realistic']]))}
   <p class="note">Changes save by themselves. For a match with other people, the host picks the rules in the lobby.</p>`;
 export const REAL = 'Realistic: no crosshair or hit markers, harder hits, you can hit your own team, and rounds left in a dropped magazine are lost';
@@ -59,6 +61,12 @@ const guide = () => `
   <h3>Full AR on Android</h3>
   <p>Your browser asks before it starts. The phone then knows where it is in the room, how far away real things are and where the floor is. Drones hide behind your furniture, and you can hide behind it too. Crouch for real to duck. In a match, Set up the room can find the walls by itself, and lined-up phones know who is who by where they stand.</p>
   <p>It needs Chrome and Google Play Services for AR. Give it light, and point it at things with some detail. Blank walls and dark rooms make it lose track.</p>
+  <h3>Crates</h3>
+  <p>Walk up to a crate and open it. Everyone hears the lid and sees it open on their map. Anything you can’t carry stays inside for the next player, so choose fast. Found guns need no level, but they still weigh the same. Now and then a better crate comes down by parachute.</p>
+  <h3>Last one standing</h3>
+  <p>One life, no shop. Everything comes from crates. A red circle closes in, and standing outside it costs health. White dashes on the map show where it stops next. Anyone knocked out for good leaves their gear behind.</p>
+  <h3>Map and compass</h3>
+  <p>The strip at the top is your compass and the round map turns with you. Tap it for the whole map. The host picks how the place looks, and outdoors can load the real streets and houses. Crates are boxes, teammates are green, and enemies show in red for a moment when they fire.</p>
   <h3>Get better gear</h3>
   <p>Points buy ammo, armor, bandages and guns. Your score also raises your level, up to ${LEVELS.length}, which unlocks heavier weapons. Everything has a weight, so you can't carry it all.</p>
   <h3>Keep it on your phone</h3>
@@ -70,9 +78,9 @@ function recordPage() {
   const r = record(), games = r.matches + r.practice;
   if (!games) return `<p class="lead">Nothing here yet. Play a match or a practice round and your totals show up.</p><div class="actions"><button class="big" data-act="practice">Practice against drones</button></div>`;
   const li = (rows: [string, string | number][]) => `<ul class="stats">${rows.map(([k, v]) => `<li>${k}<b>${v}</b></li>`).join('')}</ul>`;
-  return `<h3>Matches</h3>${li([['Played', r.matches], ['Won', r.wins], ['Practice rounds', r.practice], ['Best score', r.best]])}
+  return `<h3>Matches</h3>${li([['Played', r.matches], ['Won', r.wins], ['Practice rounds', r.practice], ['Best score', r.best], ['Points earned', r.points]])}
   <h3>Shooting</h3>${li([['Tags', r.tags], ['Times out', r.outs], ['Shots', r.shots], ['Accuracy', `${r.shots ? Math.round((r.hits / r.shots) * 100) : 0}%`], ['Headshot tags', r.headshots], ['Most in a row', r.streak], ['Longest hit', `${r.longest.toFixed(0)} m`]])}
   <p class="note">Kept only on this phone.</p><button class="plain" data-act="forget">Clear my record</button>`;
 }
-export const PAGES = { settings: { title: 'Settings', html: settingsPage }, guide: { title: 'How to play', html: guide }, record: { title: 'Your record', html: recordPage } };
+export const PAGES = { settings: { title: 'Settings', html: settingsPage }, guide: { title: 'How to play', html: guide }, record: { title: 'Your record', html: recordPage }, board: { title: 'Leaderboard', html: () => '' } };
 export type PageId = keyof typeof PAGES;

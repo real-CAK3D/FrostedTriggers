@@ -209,3 +209,20 @@ body.watching #hud { background: var(--ink); } body.watching #film { inset: 0; }
 
 /* Real AR: the phone shows the camera picture itself, behind everything. */
 body.ar { background: transparent; } html:has(body.ar) { background: transparent; } body.ar #video, body.ar #view { display: none; } body.ar[data-screen=lobby] #lobby, body.ar[data-screen=results] #results { background: rgba(19, 33, 42, .86); }
+
+/* Compass, little map and the whole map. */
+#compass { display: block; width: clamp(110px, 32vw, 340px); height: 30px; } #compass[hidden], #minimap[hidden] { display: none; } #top .mid { display: grid; justify-items: center; gap: 4px; }
+.stack.east { justify-items: end; } #hud #minimap { width: 92px; height: 92px; min-height: 0; padding: 0; background: none; border-radius: 50%; filter: drop-shadow(0 2px 5px rgba(0, 0, 0, .5)); } #minicanvas { display: block; width: 100%; height: 100%; }
+#goal.bad { background: var(--bad); }
+#map { position: fixed; inset: 0; z-index: 3; background: var(--ink); } #bigmap { display: block; width: 100%; height: 100%; } #map > button { position: absolute; top: var(--t); right: var(--r); } #mapfoot { position: absolute; left: var(--l); right: var(--r); bottom: calc(var(--b) + 34px); display: grid; gap: 8px; justify-items: center; } #mapfoot p { margin: 0; padding: 3px 10px; border-radius: 3px; background: var(--plate); font-size: 15px; } #mapfoot a { color: inherit; } #mapfoot .pick { flex-wrap: wrap; justify-content: center; }
+#wash { position: fixed; inset: 0; background: var(--wash, transparent); pointer-events: none; transition: background .6s; }
+/* Inside a crate. */
+#hud #left #cratebtn { background: var(--blaze); color: var(--ink); box-shadow: none; padding-inline: 6px; line-height: 1.05; }
+#loot { position: fixed; inset: auto 0 0 0; max-height: 62%; overflow: hidden auto; touch-action: pan-y; padding: 12px var(--r) var(--b) var(--l); background: linear-gradient(rgba(0, 0, 0, .35), transparent 14px), repeating-linear-gradient(0deg, #5b4025 0 58px, #2a1b0d 58px 61px); border-top: 5px solid #45423e; z-index: 1; text-shadow: 0 1px 2px rgba(0, 0, 0, .8); animation: lift .22s ease-out; } @keyframes lift { from { transform: translateY(40%); opacity: 0; } }
+#loot header { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; } #loot header b { font-size: 24px; } #loot header span { flex: 1; font-size: 17px; } #loot > div { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); max-width: 720px; margin-inline: auto; } #loot .gear:disabled { opacity: .62; } #loot .gear:disabled small { color: #ffb08a; } #loot svg { width: 58px; height: 58px; margin: 10px; fill: #aab58a; } #loot svg .cut { fill: none; stroke: #2a2c20; stroke-width: 1.4; }
+body.looting #left, body.looting #right, body.looting #cross { display: none; }
+@media (prefers-reduced-motion: reduce) { #loot { animation: none; } #wash { transition: none; } }
+#standing small { display: block; line-height: 1; }
+/* The compass pushes the clock down, so the notice below it moves too. */
+@media (orientation: landscape) { #goal { top: 80px; } }
+#lobby .row:has(> :nth-child(4)) { display: grid; grid-template-columns: 1fr 1fr; }

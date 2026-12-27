@@ -27,6 +27,7 @@
 <div id="hurt"></div>
 <canvas id="blood"></canvas>
 <canvas id="holes"></canvas>
+<div id="wash"></div>
 <div id="field"></div>
 <div id="white"></div>
 
@@ -44,7 +45,7 @@
     <div class="row"><input id="code" maxlength="5" placeholder="Match code" aria-label="Match code" autocapitalize="characters" autocomplete="off" spellcheck="false"><button type="submit">Join</button></div>
     <button type="button" class="quiet" data-act="practice">Practice against drones</button>
   </form>
-  <nav><button type="button" data-act="page:guide">How to play</button><button type="button" data-act="page:record">Your record</button><button type="button" data-act="page:settings">Settings</button><button type="button" id="install" data-act="install" hidden>Install</button><button type="button" data-act="credits">Credits</button></nav>
+  <nav><button type="button" data-act="page:guide">How to play</button><button type="button" data-act="page:record">Your record</button><button type="button" data-act="board">Leaderboard</button><button type="button" data-act="page:settings">Settings</button><button type="button" id="install" data-act="install" hidden>Install</button><button type="button" data-act="credits">Credits</button></nav>
   <p class="note">Play in an open space away from roads. Camera pictures are never saved, and only go to players in your match.</p>
 </main>
 
@@ -52,7 +53,7 @@
 <section id="results" class="screen"></section>
 
 <div id="hud">
-  <div id="top"><div class="stack"><div id="scoreline"></div><div id="standing"></div><div id="eyes" hidden></div></div><div class="mid"><div id="clock"></div><div id="goal" hidden><b></b><span></span><i></i></div></div><div id="feed" aria-live="polite"></div></div>
+  <div id="top"><div class="stack"><div id="scoreline"></div><div id="standing"></div><div id="eyes" hidden></div></div><div class="mid"><canvas id="compass" aria-hidden="true" hidden></canvas><div id="clock"></div><div id="goal" hidden><b></b><span></span><i></i></div></div><div class="stack east"><button id="minimap" data-act="map" aria-label="Open the map" hidden><canvas id="minicanvas"></canvas></button><div id="feed" aria-live="polite"></div></div></div>
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="marker"><i></i><i></i><i></i><i></i></div>
   <div id="numbers"></div>
@@ -68,9 +69,10 @@
     <div id="powers"></div>
     <div class="bar armor"><i></i><span></span></div>
     <div class="bar health"><i></i><span></span></div>
+    <button id="cratebtn" hidden></button>
     <button id="frag" hidden><b id="frags"></b></button>
     <button id="bagbtn" data-act="bag">Bag</button>
-    <button data-act="shop"><b id="points">0</b> Shop</button>
+    <button id="shopbtn" data-act="shop"><b id="points">0</b> Shop</button>
   </div>
   <div id="right">
     <button id="duck" aria-pressed="false">Duck</button>
@@ -81,6 +83,8 @@
 </div>
 
 <section id="setup" aria-label="Set up the room"><header id="setuphead"></header><i id="reticle"></i><div id="setupbody"></div></section>
+<section id="loot" hidden aria-label="Inside the crate"></section>
+<section id="map" hidden aria-label="Map"><canvas id="bigmap"></canvas><button data-act="map">Close</button><div id="mapfoot"></div></section>
 <section id="bag" hidden aria-label="Your gear">
   <header><b id="bagstate"></b><button data-act="bag">Close</button></header>
   <div class="belt"><h3>Belt</h3><div id="bagbelt"></div></div>
