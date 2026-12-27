@@ -76,6 +76,16 @@ export function zoneAt(b: Body, x: number, y: number): Zone | null {
   return null;
 }
 
+/** A shot that only just missed. The camera sees people a moment late, so the edge of a body gets the benefit of the doubt. */
+export function graze(b: Body, x: number, y: number, slack = 0.3): Zone | null {
+  const s = shapeOf(b); if (!s) return null;
+  const p = { x, y }, near = s.size * slack; if (dist(p, s.head) < s.head.r + near * 0.5) return 'head';
+  const at = (q: { x: number; y: number }): Pt => ({ ...q, v: 1 }), t = s.torso;
+  if (t.some((q, i) => toSegment(p, at(q), at(t[(i + 1) % t.length])) < near)) { const top = mid(b.pts[L_SH], b.pts[R_SH]).y, low = mid(b.pts[L_HIP], b.pts[R_HIP]).y; return y > low ? 'leg' : (y - top) / (low - top || 1) < CHEST ? 'arm' : 'gut'; }
+  for (const [i, j, zone] of LIMBS) if (b.pts[i].v > SEEN && b.pts[j].v > SEEN && toSegment(p, b.pts[i], b.pts[j]) < s.size * 0.17 + near) return zone;
+  return null;
+}
+
 /** Rough distance from how big the torso looks. An adult torso is about half a metre long. */
 export function metresAway(b: Body, focalPx: number): number {
   const s = shapeOf(b);
@@ -134,13 +144,15 @@ export function mismatch(seen: [number, number], known: [number, number], rough:
  */
 export function identify(look: number[] | null, others: Candidate[], strict: boolean): string | null {
   if (!others.length) return null;
+  // One against one: whoever the camera sees is the other player, unless both the clothes and the place are plainly wrong.
+  // Neither is enough alone. Light changes colours, and a phone that was lined up badly puts people metres off.
+  if (!strict && others.length === 1) { const [o] = others, worn = look && o.look ? similarity(o.look, look) : null; return worn !== null && worn < (o.off === undefined ? 0.3 : 0.45) && (o.off ?? 9) > 2.5 ? null : o.id; }
   if (others.some((o) => o.off !== undefined)) {
     // Clothes and position together: either can settle it when the other is unsure.
     const all = others.map((o) => { const worn = look && o.look ? similarity(o.look, look) : null, near = o.off === undefined ? 0.45 : Math.exp(-(o.off ** 2) / 2); return { id: o.id, s: worn === null ? near : near * 0.55 + worn * 0.45, near }; }).sort((a, b) => b.s - a.s);
     if (all[0].s < 0.5 || all[0].near < 0.08) return null; // right clothes in the wrong place is somebody else
     return all.length > 1 && all[0].s - all[1].s < 0.08 ? null : all[0].id;
   }
-  if (!strict && others.length === 1 && (!others[0].look || !look)) return others[0].id;
   if (!look) return null;
   const scored = others.filter((o) => o.look).map((o) => ({ id: o.id, s: similarity(o.look!, look) })).sort((a, b) => b.s - a.s);
   if (!scored.length) return null;

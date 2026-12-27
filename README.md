@@ -13,6 +13,7 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 - Every match opens with a fall from the sky: through the clouds, over the real streets and houses around you if the map is loaded, down to where you are standing, and into the phone's camera on a 3, 2, 1. Everyone lands at the same moment.
 - Frag grenades, flashbangs and molotovs. Hold the button, tilt to move the landing spot, let go to throw. Everyone near it sees it coming.
 - Practice drones you can hear coming: rounds ring off the metal, damaged ones trail smoke, and a kill blows up and leaves a burning wreck. In full AR they stay on your side of real walls.
+- Phones line up by pointing at each other for a second or two, so everyone sees the same crates and walls. In a one against one they keep correcting themselves during the match.
 - Incoming fire and grenades are drawn from where the other player really is.
 - Solo or team matches for up to 8 players, and practice against AR drones on your own.
 - Full AR on Android phones with Google Play Services for AR: the phone tracks its real position, sees distances, finds the floor and walls, and lets drones and players hide behind real things. Other phones use a simpler mode.

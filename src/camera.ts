@@ -154,7 +154,8 @@ export class Camera {
 
   /** Bodies seen in the last moment; the close-up ones first because they are more exact. */
   bodies(maxAge = 350): Body[] {
-    const now = performance.now();
+    // A slow phone takes longer between looks. Without this, people blinked out in between and good shots hit nothing.
+    const now = performance.now(); maxAge = Math.max(maxAge, Math.min(1000, this.detectMs * 4.5 + 120));
     return [this.seen[1], this.seen[0]].filter((s) => now - s.at < maxAge).flatMap((s) => this.moved(s.bodies, s.look));
   }
   /** Finding people takes a moment, and the phone keeps turning meanwhile. This puts them where they are in the picture now. */

@@ -71,8 +71,8 @@ const guide = () => `
   <p>Bullets leave holes and cracks in your screen, and blood runs down it for as long as you bleed. A bandage stops the bleeding and wipes most of the blood away. The holes stay until you lose the life or a teammate gets you up.</p>
   <h3>Set up the room</h3>
   <p>The host opens Set up the room in the lobby. Stand on a spot, aim at something that won't move and tap. Then point at the bottom corners of each wall and tap those. The walls appear in the camera as you go.</p>
-  <p>Every other player taps Line up my phone, stands on the same spot and aims at the same thing. The last step throws a test grenade so you can check it bounces where the wall really is.</p>
-  <p>Grenades then bounce off your walls, and a wall between you and a blast keeps you safe. Low cover, like a sofa, only helps if you duck. Phones lose track slowly as you walk around, so line up again between matches.</p>
+  <p>Every other player taps Line up my phone, and you point your phones at each other for a second or two. Do it with one player at a time. The last step throws a test grenade so you can check it bounces where the wall really is.</p>
+  <p>Grenades then bounce off your walls, and a wall between you and a blast keeps you safe. Low cover, like a sofa, only helps if you duck. Phones lose track slowly as you walk around, so line up again between matches. With two players they also correct themselves when you see each other.</p>
   <h3>Full AR on Android</h3>
   <p>Your browser asks before it starts. The phone then knows where it is in the room, how far away real things are and where the floor is. Drones hide behind your furniture, and you can hide behind it too. Crouch for real to duck. In a match, Set up the room can find the walls by itself, and lined-up phones know who is who by where they stand.</p>
   <p>It needs Chrome and Google Play Services for AR. Give it light, and point it at things with some detail. Blank walls and dark rooms make it lose track.</p>

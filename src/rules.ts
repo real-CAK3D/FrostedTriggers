@@ -86,6 +86,8 @@ export interface Match {
   film: boolean; // kill cam and watching others
   goal: 'tags' | 'zone' | 'last';
   loot: boolean; // crates to open
+  plan: Placed[]; // before the match: the crates the host has put down, for everybody to see
+  lining: { id: string; host: boolean; guest: boolean; done: number } | null; // the player being lined up, and who can see whom
   crates: Crate[];
   nextCrate: number; nextDrop: number; crateNo: number;
   sized: boolean; // the host chose how far the play area goes, whatever the walls say
@@ -130,6 +132,7 @@ export type Action =
   | { t: 'fit'; mod: ModId } // onto the gun in your hands
   | { t: 'unfit'; mod: ModId } // off it, into the bag
   | { t: 'ping'; kind: PingKind; off: Vec } // off: metres from whoever points it out. The host's Field works out where that is for everybody
+  | { t: 'face'; id: string; on: boolean } // line this player up with the host, by pointing the phones at each other
   | { t: 'duck'; on: boolean }
   | { t: 'sell'; weapon: WeaponId }
   | { t: 'hold'; weapon: WeaponId }
@@ -158,6 +161,8 @@ export type GameEvent =
   | { t: 'back'; id: string; left: number }
   | { t: 'bought'; id: string; item: BuyId }
   | { t: 'refused'; id: string; why: string }
+  | { t: 'aligned'; id: string; turn: number; spot: Vec } // how that phone has to change to agree with the host's
+  | { t: 'shielded'; from: string; to: string } // a good shot at someone who only just came in
   | { t: 'opened'; id: string; crate: number; at: Vec }
   | { t: 'took'; id: string; crate: number; item: BuyId; left?: BuyId }
   | { t: 'dropped'; id: string; crate: number; item: BuyId }
@@ -167,7 +172,7 @@ export type GameEvent =
   | { t: 'start' }
   | { t: 'over' };
 
-export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', loot: false, crates: [], nextCrate: 0, nextDrop: 0, crateNo: 0, area: 14, sized: false, ring: null, theme: 'frost', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, goAt: 0, endsAt: 0, now: 0, players: {} });
+export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', loot: false, plan: [], lining: null, crates: [], nextCrate: 0, nextDrop: 0, crateNo: 0, area: 14, sized: false, ring: null, theme: 'frost', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, goAt: 0, endsAt: 0, now: 0, players: {} });
 
 const starterGuns = (): Player['guns'] => ({ pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } });
 
@@ -210,7 +215,7 @@ export function setMode(m: Match, mode: Match['mode']) {
 /** `lead` is how long everyone counts down first. The match's own clocks start after it. */
 export function start(m: Match, at: number, lead = 0): GameEvent[] {
   const now = at + lead;
-  m.phase = 'live';
+  m.phase = 'live'; m.lining = null; m.plan = [];
   m.now = at; m.goAt = now;
   m.endsAt = now + m.minutes * 60000;
   m.zone = freshZone(now);
@@ -549,6 +554,7 @@ function fire(m: Match, p: Player, a: Extract<Action, { t: 'fire' }>, now: numbe
 
   const pellets = Array.isArray(a.pellets) ? a.pellets.slice(0, w.pellets) : [];
   const byTarget = new Map<string, { raw: number; zone: Zone; metres: number }>();
+  const fresh = pellets.map((x) => m.players[x.targetId]).find((q) => q?.online && !q.outUntil && q.safeUntil > now && canHit(m, p, q)); if (fresh) events.push({ t: 'shielded', from: p.id, to: fresh.id });
   for (const pel of pellets) {
     const target = m.players[pel.targetId];
     if (!target || !target.online || target.outUntil || target.safeUntil > now || !canHit(m, p, target)) continue;

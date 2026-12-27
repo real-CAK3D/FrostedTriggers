@@ -167,6 +167,9 @@ export class Field {
   /** This player says they are standing in the middle of the zone. Each phone measures from there, so GPS being off by the same amount everywhere stops mattering. */
   mark(id: string, at?: Vec) { this.marks.set(id, at ?? this.who(id).pos); this.bodies.delete(id); this.follow(id); }
   marked(id: string) { return this.marks.has(id); }
+  /** The shared spot, and this phone itself, both by the phone's own count. */
+  markOf(id: string): Vec | null { return this.marks.get(id) ?? null; }
+  posOf(id: string): Vec { return this.who(id).pos; }
   unmark() { this.marks.clear(); this.bodies.clear(); }
   /** Metres from the middle of the zone, or null if this phone never marked it. */
   fromZone(id: string): number | null { const at = this.marks.get(id); return at ? len(sub(this.who(id).pos, at)) : null; }

@@ -7,7 +7,8 @@ import { MAX_PIC, picture, type Pic } from './film';
 import { voiceBytes } from './voice';
 import { Field, type Vec } from './field';
 import { CEILING, LOW } from './flight';
-import { act, blast, footsteps, join, leave, needsSpot, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
+import { Lineup } from './lineup';
+import { ground, act, blast, footsteps, join, leave, needsSpot, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
 
 type ToHost = { t: 'hello'; key: string; name: string } | { t: 'act'; a: Action } | { t: 'ping' } | { t: 'pic'; to: string; kind: Pic['kind']; n: number; of: number; jpg: ArrayBuffer } | { t: 'voice'; b: Uint8Array | null };
 type ToPlayer = { t: 'welcome'; id: string } | { t: 'full' } | { t: 'bye' } | ({ t: 'pic' } & Pic) | { t: 'voice'; from: string; b: Uint8Array | null } | { t: 'state'; m: Match; e: GameEvent[] };
@@ -52,7 +53,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
 
   const share = () => {
     lastSent = now();
-    m.now = lastSent;
+    m.now = lastSent; m.plan = m.phase === 'lobby' ? ground.plan : [];
     // Outfits don't change mid-match, so leave them out to keep messages small.
     const slim = m.phase !== 'live' ? m : { ...m, players: Object.fromEntries(Object.entries(m.players).map(([k, p]) => [k, { ...p, look: null }])) };
     const e = queue, secret = e.some((x) => x.t === 'ping'); queue = [];
@@ -88,8 +89,23 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
   const heard = new Map<string, number>(); // when each phone last spoke, so locked phones drop out
   const field = new Field();
   const pinged = new Map<string, number>();
+  // Phones that see each other can work out how to agree on directions and places.
+  const lineup = new Lineup();
+  const align = (id: string, fit: { turn: number; spot: Vec }) => { field.mark(id, fit.spot); m.players[id].placed = true; lineup.forget(id); apply([{ t: 'aligned', id, turn: fit.turn, spot: fit.spot }]); };
+  const compare = (id: string, a: Extract<Action, { t: 'where' }>) => {
+    if (Array.isArray(a.sees)) for (const s of a.sees.slice(0, 8)) if (s && m.players[s.id] && Number.isFinite(s.yaw) && Number.isFinite(s.metres)) lineup.saw(id, s.id, s.yaw, s.metres, now());
+    const hostAt = field.here('p1'), up = m.lining; if (!hostAt) return;
+    if (m.phase === 'lobby' && up) {
+      if (id !== up.id) return;
+      const host = lineup.sees('p1', id, now()), guest = lineup.sees(id, 'p1', now()), done = lineup.pair('p1', id, hostAt, field.posOf(id), now()), fit = lineup.fit(id);
+      if (fit) { m.lining = null; align(id, fit); return; }
+      if (host !== up.host || guest !== up.guest || done !== up.done) { m.lining = { id, host, guest, done }; apply([]); }
+    } else if (m.phase === 'live' && id !== 'p1' && now() > m.goAt && Object.values(m.players).filter((p) => p.online).length === 2) { // with two players there is no doubt who is who
+      lineup.pair('p1', id, hostAt, field.posOf(id), now()); const fit = lineup.drift(id, field.markOf(id), now()); if (fit) align(id, fit);
+    }
+  };
   const handle = (id: string, a: Action) => {
-    if (a.t === 'where') { field.report(id, a, now()); return; } // frequent, so don't answer each one
+    if (a.t === 'where') { field.report(id, a, now()); compare(id, a); return; } // frequent, so don't answer each one
     const ids = Object.keys(m.players);
     if (a.t === 'throw') { if (useThrow(m, id, a.kind, now())) apply([field.toss(a.kind, id, a.yaw, a.launch, ids, now())]); return; }
     if (a.t === 'ping') { // for your own team only, and not too many
@@ -98,9 +114,18 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
       pinged.set(id, now()); const seen = field.seenBy(id, m.still ? [id] : ids.filter((q) => m.players[q].team === p.team), now());
       apply([{ t: 'ping', from: id, kind: a.kind, rel: Object.fromEntries(Object.entries(seen).map(([q, v]) => [q, [Math.round((v[0] + off[0]) * 100) / 100, Math.round((v[1] + off[1]) * 100) / 100] as Vec])) }]); return;
     }
+    if (a.t === 'face') { // either the player or the host can start it
+      const p = m.players[a.id]; if (m.phase !== 'lobby' || a.id === 'p1' || (id !== a.id && id !== 'p1')) return;
+      if (!a.on) { if (m.lining?.id === a.id) { m.lining = null; apply([]); } return; }
+      if (!p?.online) return;
+      const no = !field.marked('p1') ? 'The host picks a spot first' : m.lining && m.lining.id !== a.id ? `Wait for ${m.players[m.lining.id]?.name ?? 'the other player'} to finish` : '';
+      if (no) { apply([{ t: 'refused', id, why: no }]); return; }
+      lineup.forget(a.id); m.lining = { id: a.id, host: false, guest: false, done: 0 }; apply([]); return;
+    }
     if (a.t === 'place') {
       // Before the match the host can move the zone, and then everyone marks it again. During it, only a phone that lost its place may.
       if (m.phase === 'lobby') { if (id === 'p1' && a.fresh) { field.unmark(); m.walls = []; m.corner = null; m.useWalls = false; m.facing = null; for (const p of Object.values(m.players)) p.placed = false; if (land) apply([{ t: 'land', land: null }]); } } else if (m.phase !== 'live' || field.marked(id)) return;
+      if (m.lining && (id === 'p1' || id === m.lining.id)) m.lining = null;
       if (id === 'p1' && m.phase === 'lobby' && typeof a.yaw === 'number' && Number.isFinite(a.yaw)) m.facing ??= a.yaw;
       field.mark(id); m.players[id].placed = true; apply([]); return;
     }
@@ -156,6 +181,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
       p.placed = metres !== null;
       p.inZone = m.goal === 'zone' && metres !== null && metres <= m.radius + (p.inZone ? ZONE.slack : 0); // a little slack, so the edge doesn't flicker
     }
+    if (m.lining && !m.players[m.lining.id]?.online) { m.lining = null; apply([]); }
     m.spots = {}; for (const p of Object.values(m.players)) { const at = p.online && field.spot(p.id); if (at) m.spots[p.id] = at; }
     const e = tick(m, now());
     for (const p of Object.values(m.players)) if (p.helpUntil) e.push(...footsteps(m, p.id, field.walked(p.id), now()));
@@ -195,7 +221,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
         links.set(id, c);
         heard.set(id, now());
         c.send({ t: 'welcome', id } satisfies ToPlayer);
-        const looks = { ...m, now: now() };
+        const looks = { ...m, now: now(), plan: m.phase === 'lobby' ? ground.plan : [] };
         c.send({ t: 'state', m: looks, e: land ? [{ t: 'land', land }] : [] } satisfies ToPlayer);
         apply([]);
       } else if (msg?.t === 'act' && id && msg.a) handle(id, msg.a);

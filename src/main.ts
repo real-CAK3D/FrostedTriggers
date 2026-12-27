@@ -12,7 +12,7 @@ import { PAGES, REAL, type PageId } from './pages';
 import { addToRecord, clearRecord, DRONES, set, settings } from './settings';
 import { fitsOn, MOD_ORDER, MODS, type ModId, tuned, ARMOR, BANDAGE, DUCK, FAIR, LEVELS, REVIVE, MAKE_MS, PACKS, PART_ORDER, PARTS, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId, type Zone, ZONE, ZONE_ORDER, ZONES } from './catalog';
 import { act, areEnemies, burden, cantBuy, carryLimit, heldBy, helperOf, join, levelOf, loadOf, mayWatch, needsSpot, onBelt, powered, priceOf, ranking, setMode, sideOf as teamOf, start, teamScores, zoneTarget, type BuyId, type GameEvent, type PingKind, type Pellet, type Player, weightOf } from './rules';
-import { identify, LOOK_SIZE, metresAway, mismatch, shapeOf, zoneAt, type Body } from './aim';
+import { graze, identify, LOOK_SIZE, metresAway, mismatch, shapeOf, zoneAt, type Body } from './aim';
 import { RoomScan, type Spot } from './scan';
 import { endTune, playing, playTune, quiet as hushMusic } from './music';
 import type { Tune } from './tunes';
@@ -325,8 +325,10 @@ function drawSetup(s: Session) {
   const live = document.getElementById('setuplive');
   if (live && step === 'items') { put(live, itemsLive(m, h)); $('setupbody').querySelector<HTMLButtonElement>('[data-act="put:aim"]')!.disabled = !h.at; }
   else if (live) { put(live, wallsLive(m, h)); const add = $('setupbody').querySelector<HTMLButtonElement>('[data-act="wall:corner"]'); if (add) add.disabled = !h.at; }
-  $('reticle').hidden = !!guess || step === 'people' || (step === 'spot' && placed);
+  $('reticle').hidden = !lined(s) && (!!guess || step === 'people' || (step === 'spot' && placed));
 }
+/** Is this phone being lined up with another right now? */
+const lined = (s: Session) => s.match.phase === 'lobby' && !!s.match.lining && (s.host || s.match.lining.id === s.me);
 // ---- Learning the real room -----------------------------------------------------------------------
 const scan3d = new RoomScan();
 let learnt = 0, reckoned = 0, guess: Wall[] | null = null; // walls the phone found, waiting for a yes
@@ -599,6 +601,8 @@ function tryFire() {
   drawAmmo();
 }
 
+/** Why shots found nobody, for the results page. */
+const missed = { nobody: 0, wide: 0, stranger: 0 };
 function findTarget(o: { x: number; y: number }): Pellet | null {
   const f = camera.screenFocal, sx = innerWidth / 2 + Math.tan(o.x) * f, sy = innerHeight / 2 - Math.tan(o.y) * f;
   lastAim.push({ x: sx, y: sy });
@@ -608,13 +612,15 @@ function findTarget(o: { x: number; y: number }): Pellet | null {
     return d && { targetId: d.id, zone: d.zone, metres: d.metres };
   }
   const others = Object.values(session!.match.players).filter((p) => p.id !== session!.me && p.online);
-  const at = camera.toCamera(sx, sy);
-  for (const b of camera.bodies()) {
-    const zone = zoneAt(b, at.x, at.y);
+  const at = camera.toCamera(sx, sy), seen = camera.bodies(); let stranger = false;
+  for (const test of [zoneAt, graze]) for (const b of seen) {
+    const zone = test(b, at.x, at.y);
     if (!zone) continue;
     const id = who(b, others);
     if (id) return { targetId: id, zone, metres: farTo(b) };
+    stranger = true;
   }
+  missed[stranger ? 'stranger' : seen.length ? 'wide' : 'nobody']++;
   return null;
 }
 
@@ -778,6 +784,10 @@ function tellWhere(now: number) {
   if (now - sentWhere < 250 || !session) return;
   sentWhere = now;
   const s = session, others = Object.values(s.match.players).filter((p) => p.id !== s.me && p.online), sees = [];
+  if (lined(s)) { // whoever is nearest the middle of the screen is the one being pointed at
+    const mid = (b: Body) => Math.abs(middle(b).x - camera.width / 2), b = camera.bodies(300).sort((p, q) => mid(p) - mid(q))[0];
+    if (b) sees.push({ id: s.host ? s.match.lining!.id : 'p1', yaw: bearing(b), metres: farTo(b) });
+  }
   if (!practice && s.match.phase === 'live') for (const b of camera.bodies(300)) {
     const id = who(b, others);
     if (id) sees.push({ id, yaw: bearing(b), metres: farTo(b) });
@@ -876,7 +886,7 @@ function onEvent(e: GameEvent) {
       if (struck && off && e.out) sound.droneBoom(struck.pos.length(), sideOf(off));
       if (e.cause) { if (!struck) sound.hitSound('out'); } else hitMark(e);
       if (e.out && !e.cause) sendReplay(e.to);
-      if (e.out) { notice(`${nameOf(e.to)} ${e.cause ? 'bled out' : 'is out'}${e.zone === 'head' ? ', headshot' : ''}${e.cause ? ` +${e.points}` : ''}`); buzz([30, 40, 60]); if (view.drones.has(e.to)) view.crash(e.to); }
+      if (e.out) { notice(`${nameOf(e.to)} ${e.cause ? (drones.has(e.to) ? 'crashed' : 'bled out') : 'is out'}${e.zone === 'head' ? ', headshot' : ''}${e.cause ? ` +${e.points}` : ''}`); buzz([30, 40, 60]); if (view.drones.has(e.to)) view.crash(e.to); }
     }
     if (e.to === mine) {
       sound.hurtSound(); buzz(e.out ? [200, 60, 300] : 90); view.rattled = Math.min(1.2, view.rattled + 0.5);
@@ -886,7 +896,7 @@ function onEvent(e: GameEvent) {
       if (e.out) { fellSeen = performance.now(); film.stop(); sound.stopHandling(); trigger = false; view.aiming = false; letGo(false); }
     }
     if (e.cause === 'ring') feed(`${nameOf(e.to)} stayed outside the circle`);
-    else if (e.cause) feed(`${nameOf(e.to)} bled out`);
+    else if (e.cause) feed(`${nameOf(e.to)} ${drones.has(e.to) ? 'crashed' : 'bled out'}`);
     else if (e.out) feed(e.from === e.to ? `${nameOf(e.to)} got caught in ${e.to === mine ? 'your' : 'their'} own ${e.weapon === 'fire' ? 'fire' : 'grenade'}` : `${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}${e.weapon === 'frag' ? ' with a grenade' : e.weapon === 'fire' ? ' with fire' : ''}`);
   } else if (e.t === 'shot') { if (e.from !== mine) { const at = e.rel?.[mine]; sound.gunshot(e.weapon, true, at ? len(at) : 25, at ? sideOf(at) : 0, e.quiet); incoming(e); if (at && !e.quiet) { foes.push({ at: [at[0] + motion.pos[0] - zoneSpot[0], at[1] + motion.pos[1] - zoneSpot[1]], seen: performance.now() }); if (foes.length > 20) foes.shift(); } } }
   else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.path, motion.pos); if (e.from !== mine) sound.pinSound(0.25); }
@@ -895,6 +905,10 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'ping') heardPing(e);
   else if (e.t === 'fitted') { if (e.id === mine) { sound.switchSound(); buzz(20); notice(`${MODS[e.mod].name} ${e.on ? 'fitted' : 'taken off'}`); if (bagOpen) drawBag(); } }
   else if (e.t === 'bought' && e.id === mine) { sound.chime(true); buzz(20); }
+  else if (e.t === 'aligned') {
+    if (e.id === mine) { motion.aim(motion.yaw + e.turn); zoneSpot = [...e.spot] as Vec; scan3d.clear(); sentWhere = 0; }
+    if (session!.match.phase === 'lobby' && (e.id === mine || session!.host)) { buzz([30, 40, 30]); sound.chime(true); toast(e.id === mine ? 'Lined up' : `${nameOf(e.id)} is lined up`); }
+  } else if (e.t === 'shielded' && e.from === mine) notice(`${nameOf(e.to)} is still protected`, 900);
   else if (e.t === 'refused' && e.id === mine) { sound.chime(false); toast(e.why); }
   else if (e.t === 'back' && e.id === mine) { heal(); notice(`Back in. ${e.left > 1 ? `${e.left} lives left` : e.left ? '1 life left' : 'This is your last life'}`, 2600); }
   else if (e.t === 'level' && e.id === mine) { const g = WEAPON_ORDER.find((w) => WEAPONS[w].level === e.level); sound.chime(true); buzz([20, 40, 20]); notice(`Level ${e.level}. ${g ? `${WEAPONS[g].name} unlocked` : 'You can carry more'}`, 2600); }
@@ -920,7 +934,7 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'dropped') { const [name] = itemName(e.item); if (e.id === mine) { sound.bagSound(false); buzz(20); toast(`Put down ${name}`); if (inHand && !me()?.throws[inHand]) putBack(); } else if (session!.match.mode === 'teams' && nameOf(e.id) && session!.match.players[e.id]?.team === me()?.team) feed(`${nameOf(e.id)} put down ${name}`); }
   else if (e.t === 'drop') { sound.planeSound(); notice('Supplies are coming down. Check your map', 3200); buzz([30, 60, 30]); }
   else if (e.t === 'ring') { sound.dangerBeep(); notice(e.what === 'soon' ? 'The circle closes in 10 seconds' : 'The circle is closing', 2600); }
-  else if (e.t === 'start') { placed = ''; look(0); foes.length = 0; film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; $('feed').textContent = ''; }
+  else if (e.t === 'start') { missed.nobody = missed.wide = missed.stranger = 0; placed = ''; look(0); foes.length = 0; film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; $('feed').textContent = ''; }
   else if (e.t === 'over') { saveRecord(true); if (settings.music) endTune(didWin(session!)); else sound.chime(true); buzz(400); }
 }
 
@@ -932,6 +946,7 @@ function refresh() {
   if (!s) return;
   if (s.match.phase !== 'lobby') step = null;
   motion.indoors = s.match.indoor && !practice;
+  if (lined(s) && step !== (s.host ? 'people' : 'spot')) { step = s.host ? 'people' : 'spot'; guess = null; if (mapOpen) openMap(false); }
   const want = s.match.phase === 'live' ? 'play' : s.match.phase === 'over' ? 'results' : step ? 'setup' : 'lobby';
   if (want !== screenName) { if (want === 'play') stopScan(); show(want); }
   if (want === 'lobby') lobby(s); else if (want === 'setup') drawSetup(s); else if (want === 'results') results(s); else hud(s);
@@ -949,8 +964,8 @@ function lobby(s: Session) {
     ${s.host ? `<div class="code"><img alt="Scan to join" src="${qr}"><div>Others scan this, or type<strong>${s.code}</strong></div></div>` : ''}
     <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}${spot ? (p.placed ? ', lined up' : ', not lined up') : ''}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
     <p class="note">Scanning teaches the game who is who by clothing. With three or more players, wear clearly different colours.</p>
-    <h3>The room</h3>${m.walls.length ? plan(m.walls) : ''}<p>${s.host ? (m.walls.length ? `${m.walls.length} wall${m.walls.length > 1 ? "s" : ""} marked. Grenades bounce off them, and they stop blasts.` : zone ? 'Mark where the zone is. You can also mark the walls, so grenades bounce off them.' : 'Mark your walls and grenades bounce off them and blasts stop at them. Takes a minute or two.') : spot || m.players.p1?.placed ? (my?.placed ? 'Your phone is lined up with the host’s.' : 'Stand where the host stood and line up your phone, so everyone’s walls are in the same place.') : 'The host can mark the walls here.'}</p>${s.host ? `<button class="${m.walls.length ? 'quiet' : ''}" style="margin-top:10px" data-act="setup:${my?.placed ? (m.walls.length ? 'people' : 'walls') : 'spot'}">${m.walls.length ? 'Change the room' : 'Set up the room'}</button>${m.walls.length ? '<button class="quiet" style="margin:10px 0 0 10px" data-act="wall:clear">Play without walls</button>' : ''}` : m.players.p1?.placed ? `<button class="${my?.placed ? 'quiet' : 'big'}" style="margin-top:10px" data-act="setup:spot">${my?.placed ? 'Line up again' : 'Line up my phone'}</button>` : ''}
-    <h3>Map</h3><p>${THEMES[m.theme]?.name ?? 'Whiteout'}. ${THEMES[m.theme]?.blurb ?? ''}${land ? `, over the real streets and houses around you` : ''}.${hasLoot(m) ? s.host && ground.plan.length ? ` Your map has ${ground.plan.length} crates and drops, up to ${ft(m.area)} ft from the spot. Only you know where until the match starts.` : ' Crates with weapons, ammo and gear are scattered around.' : ''}</p>${s.host ? `<button style="margin-top:10px" data-act="make">${ground.plan.length ? 'Change my map' : 'Make a map'}</button>` : ''}
+    <h3>The room</h3>${m.walls.length ? plan(m.walls) : ''}<p>${s.host ? (m.walls.length ? `${m.walls.length} wall${m.walls.length > 1 ? "s" : ""} marked. Grenades bounce off them, and they stop blasts.` : zone ? 'Mark where the zone is. You can also mark the walls, so grenades bounce off them.' : 'Mark your walls and grenades bounce off them and blasts stop at them. Takes a minute or two.') : spot || m.players.p1?.placed ? (my?.placed ? 'Your phone is lined up with the host’s.' : 'Line up with the host, so you both see the same crates and walls. You point your phones at each other for a second or two.') : 'The host can mark the walls here.'}</p>${s.host ? `<button class="${m.walls.length ? 'quiet' : ''}" style="margin-top:10px" data-act="setup:${my?.placed ? (m.walls.length ? 'people' : 'walls') : 'spot'}">${m.walls.length ? 'Change the room' : 'Set up the room'}</button>${m.walls.length ? '<button class="quiet" style="margin:10px 0 0 10px" data-act="wall:clear">Play without walls</button>' : ''}` : m.players.p1?.placed ? `<button class="${my?.placed ? 'quiet' : 'big'}" style="margin-top:10px" data-act="setup:spot">${my?.placed ? 'Line up again' : 'Line up my phone'}</button>` : ''}
+    <h3>Map</h3><p>${THEMES[m.theme]?.name ?? 'Whiteout'}. ${THEMES[m.theme]?.blurb ?? ''}${land ? `, over the real streets and houses around you` : ''}.${hasLoot(m) ? s.host && ground.plan.length ? ` Your map has ${ground.plan.length} crates and drops, up to ${ft(m.area)} ft from the spot. Players who are lined up can see them too.` : ' Crates with weapons, ammo and gear are scattered around.' : ''}</p>${s.host ? `<button style="margin-top:10px" data-act="make">${ground.plan.length ? 'Change my map' : 'Make a map'}</button>` : ''}
     ${s.host ? `<div class="row" style="margin-top:10px">${Object.entries(THEMES).map(([id, t]) => option(t.name, `theme:${id}`, m.theme === id)).join('')}</div>${m.walls.length ? '' : `<div class="row" style="margin-top:10px">${AREAS.map((a) => option(a.name, `area:${a.r}`, m.area === a.r)).join('')}</div>`}${last ? '' : `<div class="row" style="margin-top:10px">${option('Crates', 'loot:1', m.loot)}${option('No crates', 'loot:0', !m.loot)}</div>`}${m.indoor ? '' : motion.gps && my?.placed ? `<button class="quiet" style="margin-top:10px" data-act="place3d">${land ? 'Load the place again' : 'Load the real streets and houses'}</button><p class="note" style="margin-top:8px">Sends your location, rounded to about 10 m, to OpenStreetMap.</p>` : '<p class="note" style="margin-top:8px">Outdoors, turn on location and line up your phone, and you can load the real streets and houses.</p>'}` : ''}
     <button class="quiet" style="margin-top:10px" data-act="map">See the map</button>
     <h3>Rules</h3><p>${last ? 'One life and no shop. Everything comes from crates, and a circle closes in. ' : ''}${zone ? `First to hold the zone for ${zoneTarget(m)} seconds wins. ` : ''}${teams ? 'At zero health you go down, and a teammate can get you up. ' : ''}${last ? '' : `You can come back ${livesOf(m)} times. After that you are out for good. `}Wounds bleed until you bandage them, and lost health stays lost. Better aim pays more points.</p>${m.real || s.host ? `<p class="note" style="margin-top:8px">${m.real ? `This match is realistic. ${REAL.replace('Realistic: n', 'N')}` : REAL}.</p>` : ''}
@@ -971,6 +986,7 @@ function results(s: Session) {
     <table><thead><tr><th>Player</th>${s.match.goal === 'zone' ? '<th>In zone</th>' : ''}<th>Score</th><th>Tags</th><th>Outs</th><th>Accuracy</th></tr></thead><tbody>${list.filter((p) => !drones.has(p.id) || !practice).map((p) => `<tr class="${p.id === s.me ? 'me' : ''}"><td>${esc(p.name)}</td>${s.match.goal === 'zone' ? `<td>${Math.floor(p.zoneMs / 1000)} s</td>` : ''}<td>${p.score}</td><td>${p.tags}</td><td>${p.outs}</td><td>${p.shots ? Math.round((p.hits / p.shots) * 100) : 0}%</td></tr>`).join('')}</tbody></table>
     ${my ? `<h3>Your shooting</h3><ul class="stats">${[['Level', levelOf(my.score)], ['Hits', `${my.hits} of ${my.shots}`], ['Most in a row', my.bestStreak], ['Longest hit', my.longest ? `${my.longest.toFixed(0)} m` : '0 m'], ['Headshot tags', my.headshots]].map(([k, v]) => `<li>${k}<b>${v}</b></li>`).join('')}</ul>
     <h3>Where your hits landed</h3><ul class="stats">${ZONE_ORDER.map((z) => `<li>${ZONES[z].name}<b>${my.zones[z]}</b></li>`).join('')}</ul>` : ''}
+    ${practice || !(missed.nobody + missed.wide + missed.stranger) ? '' : `<h3>Shots that missed</h3><ul class="stats">${[['Went past someone', missed.wide], ['Nobody on camera', missed.nobody], ['Not sure who it was', missed.stranger]].map(([k, v]) => `<li>${k}<b>${v}</b></li>`).join('')}</ul>`}
     <div class="actions">${practice || !my || my.score <= 0 ? '' : placed ? `<p>${placed}</p>` : `<button data-act="post">Post my score to the world board</button><p class="note" style="margin:0">Shows your player name and this match’s numbers to everyone.</p>`}${practice || s.host ? `<button class="big" data-act="again">Play again</button>` : '<p>The host can start another match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
 }
 
@@ -1086,6 +1102,8 @@ document.addEventListener('click', (e) => {
   if (a === 'radius') s.direct((m) => { m.radius = Number(arg); });
   if (a === 'place') placeZone();
   if (a === 'fresh') placeZone(true);
+  if (a === 'face') { const [id, on] = arg.split(':'); sentWhere = 0; tellWhere(performance.now()); s.send({ t: 'face', id, on: on === 'on' }); }
+  if (a === 'setup' && lined(s)) s.send({ t: 'face', id: s.match.lining!.id, on: false });
   if (a === 'setup' && mapOpen) openMap(false);
   if (a === 'setup') openSetup((arg || null) as Step | null);
   if (a === 'indoor') { s.direct((m) => { m.indoor = arg === '1'; }); maker.draw(); }
@@ -1141,7 +1159,7 @@ function frame() {
   motion.frame();
   if (s && practice && drones.size) runDrones();
   if (s) { tellWhere(now); const near = view.runGrenades(motion.pos); if (screenName === 'play') warn(near, now); view.runPosts(motion.pos);
-    const m = s.match, live = screenName === 'play' && (me()?.placed || m.still); view.runCrates(live && hasLoot(m) ? m.crates : screenName === 'setup' && s.host && step === 'items' && me()?.placed ? ground.plan.map((t, i): Crate => ({ id: (t.kind === 'drop' ? 2000 : 1000) + i, at: t.at, drop: t.kind === 'drop', items: [], openAt: 0, by: '', landAt: 0, emptyAt: 0 })) : [], zoneSpot, s.now()); view.runRing(live ? m.ring : null, zoneSpot, now); }
+    const m = s.match, live = screenName === 'play' && (me()?.placed || m.still); view.runCrates(live && hasLoot(m) ? m.crates : m.phase === 'lobby' && me()?.placed && (s.host ? screenName === 'setup' && (step === 'items' || step === 'people') : screenName === 'setup' || screenName === 'lobby') ? (s.host ? ground.plan : m.plan).map((t, i): Crate => ({ id: (t.kind === 'drop' ? 2000 : 1000) + i, at: t.at, drop: t.kind === 'drop', items: [], openAt: 0, by: '', landAt: 0, emptyAt: 0 })) : [], zoneSpot, s.now()); view.runRing(live ? m.ring : null, zoneSpot, now); }
   if (r.on) learn(now);
   if (cooking && inHand) view.showArc(fly(inHand, motion.yaw, launchNow(), roomHere()), inHand);
   if (screenName === 'setup' && s) aimSetup(s);
@@ -1153,7 +1171,7 @@ function frame() {
   const c = view.crouch; camera.video.style.transform = camera.zoom > 1.001 || c > 0.01 ? `translateY(${-c * 7}%) scale(${camera.zoom * (1 + c * 0.16)})` : '';
   if (scan) runScan(now);
   if (screenName === 'play' && s) { drawPings(now); $('haze').style.opacity = String(view.haze() * (me() && powered(me()!, 'radar', s.now()) ? 0.25 : 0.93)); }
-  if (now - slow > 80) { slow = now; score(); if (screenName === 'play' && s) everySoOften(s); else { drawMarks(!!scan); if (screenName === 'setup' && s) drawSetup(s); if (mapOpen && s) { if (maker.on) full($<HTMLCanvasElement>('bigmap'), seenNow(s)); else if (screenName === 'lobby') drawMap(s); } } }
+  if (now - slow > 80) { slow = now; score(); if (screenName === 'play' && s) everySoOften(s); else { drawMarks(!!scan || (!!s && lined(s))); if (screenName === 'setup' && s) drawSetup(s); if (mapOpen && s) { if (maker.on) full($<HTMLCanvasElement>('bigmap'), seenNow(s)); else if (screenName === 'lobby') drawMap(s); } } }
 }
 let beatAt = 0, winded = 0;
 let was: { pos: [number, number]; at: number } = { pos: [0, 0], at: 0 }, speed = 0;
@@ -1226,5 +1244,5 @@ applySettings();
 showcase(0);
 show('home');
 view.run(frame);
-if (import.meta.env.DEV) Object.assign(window, { tag: { get drop() { return drop; }, waiting, playing, ping, pings, camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, ground, maker, radio, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { get drop() { return drop; }, waiting, playing, ping, pings, camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, missed, ground, maker, radio, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');
