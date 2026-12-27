@@ -5,10 +5,11 @@ import '@fontsource/barlow-condensed/700.css';
 import './style.css';
 import QRCode from 'qrcode';
 import * as THREE from 'three';
-import { ARMOR, LEVELS, MEDPACK, PACKS, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId, type Zone, ZONE_ORDER, ZONES } from './catalog';
-import { act, areEnemies, burden, cantBuy, carryLimit, join, levelOf, loadOf, powered, priceOf, ranking, setMode, start, teamScores, type BuyId, type GameEvent, type Pellet, type Player, weightOf } from './rules';
+import { bagParts, takePictures } from './bag';
+import { ARMOR, BANDAGE, LEVELS, MAKE_MS, PACKS, PART_ORDER, PARTS, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId, type Zone, ZONE_ORDER, ZONES } from './catalog';
+import { act, areEnemies, burden, cantBuy, carryLimit, join, levelOf, loadOf, onBelt, powered, priceOf, ranking, setMode, start, teamScores, type BuyId, type GameEvent, type Pellet, type Player, weightOf } from './rules';
 import { identify, LOOK_SIZE, metresAway, shapeOf, zoneAt } from './aim';
-import { KINDS, launchFor, len, THROW, THROWN, type Kind, type Vec } from './field';
+import { launchFor, len, THROW, THROWN, type Kind, type Vec } from './field';
 import { Camera } from './camera';
 import { hostSession, joinSession, type Handlers, type Session } from './net';
 import { Motion, View } from './view';
@@ -45,7 +46,7 @@ function show(s: typeof screenName) {
   document.body.dataset.screen = s;
   view.showGun = s === 'play' || s === 'home';
   if (view.onHome !== (s === 'home')) view.setHome(s === 'home');
-  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); letGo(false); view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
+  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); letGo(false); view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
 }
 let toastTimer = 0;
 function toast(t: string) {
@@ -89,7 +90,7 @@ async function enter(open: () => Promise<Session>, people: boolean) {
   try { session = await open(); } catch (e) { busy(null); camera.rest(); toast((e as Error).message); return; }
   busy('Loading weapons');
   try { await view.load('pistol'); } catch { session.close(); session = null; busy(null); toast('The weapons did not load. Check your internet connection.'); return; }
-  void (async () => { for (const w of WEAPON_ORDER) await view.load(w).catch(() => {}); })();
+  void (async () => { for (const w of WEAPON_ORDER) await view.load(w).catch(() => {}); await takePictures((w) => view.load(w)).catch(() => {}); refresh(); })();
   busy(null);
   try { wake = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
   if (/Android/.test(navigator.userAgent)) document.documentElement.requestFullscreen?.().catch(() => {});
@@ -169,7 +170,7 @@ function tryFire() {
   if (!p || !s || s.match.phase !== 'live' || p.outUntil || shopOpen || now < nextShot) return;
   const w = WEAPONS[held];
   if (!w.auto) trigger = false;
-  if (reloading || p.patchUntil) return;
+  if (reloading || p.busyUntil) return;
   if (mag <= 0) { trigger = false; sound.dryFire(); if ((p.guns[held]?.reserve ?? 0) > 0) reload(); else notice('Out of ammo. Buy more in the shop.', 1500); return; }
   nextShot = now + 60000 / w.rpm;
   mag--; magHoldUntil = now + 500;
@@ -203,15 +204,47 @@ function findTarget(o: { x: number; y: number }): Pellet | null {
 
 function reload() {
   const p = me();
-  if (!p || reloading || p.patchUntil || p.outUntil || mag >= WEAPONS[held].mag || !(p.guns[held]?.reserve)) return;
+  if (!p || reloading || p.busyUntil || p.outUntil || mag >= WEAPONS[held].mag || !(p.guns[held]?.reserve)) return;
   session!.send({ t: 'reload' });
 }
-function patch() {
-  const p = me();
-  if (!p || p.outUntil || p.patchUntil || !p.bleed) return;
-  if (p.packs < 1) { notice('No med packs. Buy one in the shop.'); return; }
-  trigger = false; view.aiming = false; session!.send({ t: 'patch' }); sound.stopHandling(); sound.patchSound(); buzz(30);
+// ---- Bag, ammo pouch and belt. The match carries on while you look inside. ----------------------
+let bagOpen = false;
+function openBag(on: boolean) {
+  if (on && (!me() || me()!.outUntil || shopOpen || cooking)) return;
+  if (on !== bagOpen) sound.bagSound(on);
+  bagOpen = on; $('bag').hidden = !on; document.body.classList.toggle('bagopen', on);
+  if (on) { trigger = false; view.aiming = false; drawBag(); }
 }
+function drawBag() {
+  const p = me(); if (!p) return;
+  const b = bagParts(p, inHand), making = p.busyUntil > 0 && p.busy === 'make';
+  put($('bagammo'), b.ammo); put($('bagbelt'), b.belt); put($('bagroll'), b.roll); put($('bagmake'), b.make);
+  put($('bagstate'), `Health ${Math.ceil(p.health)}${p.bleed ? ', bleeding' : ''}`); $('bagstate').classList.toggle('bad', p.bleed > 0);
+  $('making').style.transform = `scaleX(${making ? Math.min(1, 1 - (p.busyUntil - session!.now()) / MAKE_MS) : 0})`;
+}
+function dress() {
+  const p = me();
+  if (!p || p.outUntil || !p.bleed || p.bandages < 1 || (p.busyUntil && p.busy === 'dress')) return;
+  trigger = false; view.aiming = false; session!.send({ t: 'dress' }); sound.stopHandling(); sound.dressSound(); buzz(30); openBag(false);
+}
+function make() {
+  const p = me(); if (!p || p.outUntil || p.busyUntil) return;
+  session!.send({ t: 'make' }); sound.stopHandling(); sound.makeSound(); buzz(30);
+}
+function loadFrom(id: WeaponId) {
+  const p = me(); if (!p?.guns[id] || p.outUntil) return;
+  if (id !== held) hold(id);
+  if (p.guns[id]!.mag >= WEAPONS[id].mag) notice('That one is fully loaded'); else session!.send({ t: 'reload' });
+  openBag(false);
+}
+/** Takes something off the belt or out of the bag, ready to throw. Tapping it again puts it back. */
+let inHand: Kind | null = null;
+function grab(k: Kind) {
+  const p = me(); if (!p || p.outUntil || p.throws[k] < 1 || cooking) return;
+  if (inHand === k) { putBack(); sound.switchSound(); drawBag(); return; }
+  inHand = k; view.inHand(k); sound.grabSound(k === 'fire'); buzz(20); openBag(false); notice('Hold the throw button to aim, let go to throw', 2200); refresh();
+}
+function putBack() { inHand = null; view.inHand(null); }
 function hold(id: WeaponId) {
   if (!me()?.guns[id] || id === held) return;
   session!.send({ t: 'hold', weapon: id });
@@ -224,30 +257,29 @@ function setHeld(id: WeaponId) {
 }
 
 const field = $('field');
-field.addEventListener('pointerdown', (e) => { if (e.button === 2) { view.aiming = true; return; } sound.unlockAudio(); trigger = true; tryFire(); });
+field.addEventListener('pointerdown', (e) => { if (e.button === 2) { view.aiming = true; return; } sound.unlockAudio(); if (bagOpen) { openBag(false); return; } trigger = true; tryFire(); });
 const release = (e: PointerEvent) => { if (e.button === 2) view.aiming = false; else trigger = false; };
 addEventListener('pointerup', release); addEventListener('pointercancel', release);
 addEventListener('contextmenu', (e) => e.preventDefault());
 addEventListener('keydown', (e) => {
   if (screenName !== 'play' || e.repeat) return;
   const k = e.key.toLowerCase();
-  if (k === 'g') cook(); else if (k === 'f') nextKind();
+  if (k === 'g') { if (inHand) cook(); else openBag(true); } else if (k === 'f') grabNext(); else if (k === 'i') openBag(!bagOpen);
   const go = { w: 0, a: Math.PI / 2, s: Math.PI, d: -Math.PI / 2 }[k]; if (go !== undefined && !motion.live) motion.step(1, go);
-  if (k === 'r') reload(); else if (k === 'h') patch(); else if (k === 'b') openShop(!shopOpen); else if (k === 'q') swap(); else if (k === 'escape') openShop(false);
+  if (k === 'r') reload(); else if (k === 'h') dress(); else if (k === 'b') openShop(!shopOpen); else if (k === 'q') swap(); else if (k === 'escape') { openShop(false); openBag(false); }
   else if (/^[1-6]$/.test(k)) hold(WEAPON_ORDER[+k - 1]);
 });
 // ---- Grenades: hold the button to see the arc, tilt the phone to move it, let go to throw --------
 const fragButton = $<HTMLButtonElement>('frag');
 let cooking = false;
-let kind: Kind = 'frag';
-const carrying = () => KINDS.filter((k) => (me()?.throws[k] ?? 0) > 0);
-const nextKind = () => { const c = carrying(); if (c.length) kind = c[(c.indexOf(kind) + 1) % c.length]; sound.switchSound(); refresh(); };
+/** Keyboard shortcut: the next thing you could throw. */
+function grabNext() { const p = me(), all = (['frag', 'flash', 'fire'] as const).filter((k) => (p?.throws[k] ?? 0) > 0); if (all.length) { const next = all[(all.indexOf(inHand as 'frag') + 1) % all.length]; if (next !== inHand) grab(next); } }
 const launchNow = () => Math.min(0.75, motion.pitch + THROW.lift);
-function cook() { const p = me(); if (!p || p.outUntil || p.throws[kind] < 1 || shopOpen) return; cooking = true; trigger = false; view.aiming = false; fragButton.classList.add('held'); sound.pinSound(); buzz(25); }
+function cook() { const p = me(); if (!p || p.outUntil || !inHand || p.throws[inHand] < 1 || shopOpen || bagOpen) return; cooking = true; trigger = false; view.aiming = false; fragButton.classList.add('held'); sound.pinSound(); buzz(25); }
 function letGo(really: boolean) {
   if (!cooking) return;
   cooking = false; fragButton.classList.remove('held'); view.showArc(null);
-  if (really && session) { session.send({ t: 'throw', kind, yaw: motion.yaw, launch: launchNow() }); buzz(40); }
+  if (really && session && inHand) { session.send({ t: 'throw', kind: inHand, yaw: motion.yaw, launch: launchNow() }); buzz(40); putBack(); refresh(); }
 }
 fragButton.addEventListener('pointerdown', (e) => { fragButton.setPointerCapture(e.pointerId); cook(); });
 fragButton.addEventListener('pointerup', (e) => { const r = fragButton.getBoundingClientRect(); letGo(e.clientX > r.left - 70 && e.clientX < r.right + 70 && e.clientY > r.top - 70 && e.clientY < r.bottom + 70); });
@@ -355,7 +387,8 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'refused' && e.id === mine) { sound.chime(false); toast(e.why); }
   else if (e.t === 'back' && e.id === mine) notice(`Back in. ${e.left > 1 ? `${e.left} lives left` : e.left ? '1 life left' : 'This is your last life'}`, 2600);
   else if (e.t === 'level' && e.id === mine) { const g = WEAPON_ORDER.find((w) => WEAPONS[w].level === e.level); sound.chime(true); buzz([20, 40, 20]); notice(`Level ${e.level}. ${g ? `${WEAPONS[g].name} unlocked` : 'You can carry more'}`, 2600); }
-  else if (e.t === 'patched' && e.id === mine) { sound.chime(true); notice('Bleeding stopped'); }
+  else if (e.t === 'dressed' && e.id === mine) { sound.chime(true); notice('Bleeding stopped'); }
+  else if (e.t === 'made' && e.id === mine) { sound.chime(true); buzz(30); notice('Molotov ready. It is in your bag'); }
   else if (e.t === 'found' && e.id === mine) { sound.switchSound(); notice(`You found ${e.rounds} loose rounds`); }
   else if (e.t === 'start') { mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
   else if (e.t === 'over') { sound.chime(true); buzz(400); }
@@ -383,7 +416,7 @@ function lobby(s: Session) {
     ${s.host ? `<div class="code"><img alt="Scan to join" src="${qr}"><div>Others scan this, or type<strong>${s.code}</strong></div></div>` : ''}
     <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
     <p class="note">Scanning teaches the game who is who by clothing. With three or more players, wear clearly different colours.</p>
-    <h3>Rules</h3><p>You can come back ${RULES.lives} times. After that you are out for good. Wounds bleed until you use a med pack, and lost health stays lost. Better aim pays more points.</p>
+    <h3>Rules</h3><p>You can come back ${RULES.lives} times. After that you are out for good. Wounds bleed until you bandage them, and lost health stays lost. Better aim pays more points.</p>
     <h3>Location</h3>${motion.gps ? `<p>On, accurate to about ${Math.round(motion.gps.acc)} m.</p>` : `<button class="quiet" data-act="gps">Turn on location</button><p class="note" style="margin-top:8px">Grenades and incoming fire use it to know where everyone is. It is shared only with players in this match. Best outdoors.</p>`}
     ${s.host ? `<h3>Match</h3><div class="row">${option('Everyone for themselves', 'mode:solo', !teams)}${option('Teams', 'mode:teams', teams)}</div><div class="row" style="margin-top:10px">${RULES.matchMinutes.map((n) => option(`${n} min`, `mins:${n}`, m.minutes === n)).join('')}</div>` : ''}
     <div class="actions">${s.host ? `<button class="big" data-act="start" ${why ? 'disabled' : ''}>${why || 'Start match'}</button>` : '<p>The host starts the match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
@@ -423,14 +456,15 @@ function hud(s: Session) {
   const bleeding = p.bleed > 0 && !p.outUntil, low = bar('.bar.health', Math.ceil(p.health), RULES.health).classList;
   low.toggle('low', p.health <= 30 || bleeding);
   $('hurt').classList.toggle('bleeding', bleeding);
-  $('patch').hidden = !bleeding;
-  $('patch').textContent = p.patchUntil ? 'Dressing the wound' : p.packs ? `Stop bleeding (${p.packs})` : 'Bleeding, no med pack';
-  view.lowered = p.patchUntil > 0;
+  if (p.outUntil && bagOpen) openBag(false);
+  if (inHand && !cooking && (p.outUntil || p.throws[inHand] < 1)) putBack();
+  const doing = p.busyUntil ? (p.busy === 'make' ? 'Making a molotov' : 'Dressing the wound') : '';
+  $('bagbtn').textContent = doing || (bleeding ? 'Bleeding. Open bag' : 'Bag'); $('bagbtn').classList.toggle('bad', bleeding);
+  view.lowered = p.busyUntil > 0 || bagOpen;
+  if (bagOpen) drawBag();
   bar('.bar.armor', p.armor, RULES.maxArmor).hidden = p.armor <= 0;
   $('points').textContent = String(p.points);
-  if (!cooking && p.throws[kind] < 1) kind = carrying()[0] ?? kind;
-  $('frags').textContent = `${THROWN[kind].short} ${p.throws[kind]}`; fragButton.disabled = p.throws[kind] < 1 || p.outUntil > 0;
-  $('nextkind').hidden = carrying().length < 2;
+  fragButton.hidden = !inHand; if (inHand) $('frags').textContent = `Throw ${THROWN[inHand].short.toLowerCase()}`;
   $('swap').textContent = WEAPONS[held].name; $('swap').hidden = owned().length < 2;
   if (s.match.mode === 'teams') { const [a, b] = teamScores(s.match); put($('scoreline'), `<span class="t1">Orange ${a}</span><br><span class="t2">Blue ${b}</span>`); }
   else put($('scoreline'), `Score ${p.score}<br>Tags ${p.tags}`);
@@ -439,7 +473,7 @@ function hud(s: Session) {
   if (shopOpen) drawShop();
 }
 
-function openShop(on: boolean) { shopOpen = on; $('shop').hidden = !on; $('hud').hidden = on; if (on) { trigger = false; view.aiming = false; drawShop(); } }
+function openShop(on: boolean) { if (on) openBag(false); shopOpen = on; $('shop').hidden = !on; $('hud').hidden = on; if (on) { trigger = false; view.aiming = false; drawShop(); } }
 function drawShop() {
   const p = me(), s = session; if (!p || !s) return;
   const item = (id: BuyId, name: string, info: string) => { const why = cantBuy(p, id, s.now()); return `<div class="item"><div><strong>${name}</strong><small>${info}</small></div><button data-act="buy:${id}" ${why ? 'disabled' : ''}>${why && !why.startsWith('Need') ? why : priceOf(id, p)}</button></div>`; };
@@ -449,9 +483,10 @@ function drawShop() {
     <div class="load ${load / limit > 0.7 ? 'heavy' : ''}"><span>Carrying ${load.toFixed(1)} of ${limit.toFixed(1)} kg</span><span>Level ${level}${LEVELS[level] ? `, next at ${LEVELS[level]} score` : ''}</span><i style="transform:scaleX(${Math.min(1, load / limit)})"></i></div>
     <p class="note">Close to the limit, you reload slower and your aim shakes.</p>
     <h3>Ammo</h3><div class="goods">${owned().map((w) => item(`ammo:${w}`, `${WEAPONS[w].name}, ${WEAPONS[w].crate} rounds`, `${kg(weightOf(`ammo:${w}`, p))}. You have ${p.guns[w]!.mag + p.guns[w]!.reserve} rounds.`)).join('')}</div>
-    <h3>Gear</h3><div class="goods">${item('medpack', MEDPACK.name, `Stops bleeding. Does not restore health. ${kg(MEDPACK.kg)}. You have ${p.packs} of ${MEDPACK.max}.`)}${item('rig', (rig ?? PACKS[PACKS.length - 1]).name, rig ? `Carry ${rig.kg} kg more` : 'You have the biggest pack')}${item('armor:light', ARMOR.light.name, `${ARMOR.light.amount} armor for chest and gut, ${kg(3)}`)}${item('armor:heavy', ARMOR.heavy.name, `${ARMOR.heavy.amount} armor for chest and gut, ${kg(6)}`)}</div>
+    <h3>Gear</h3><div class="goods">${item('bandage', BANDAGE.name, `Stops bleeding. Does not restore health. ${kg(BANDAGE.kg)}. You have ${p.bandages} of ${BANDAGE.max}.`)}${item('rig', (rig ?? PACKS[PACKS.length - 1]).name, rig ? `Carry ${rig.kg} kg more` : 'You have the biggest pack')}${item('armor:light', ARMOR.light.name, `${ARMOR.light.amount} armor for chest and gut, ${kg(3)}`)}${item('armor:heavy', ARMOR.heavy.name, `${ARMOR.heavy.amount} armor for chest and gut, ${kg(6)}`)}</div>
     <h3>Weapons</h3><div class="goods">${WEAPON_ORDER.filter((w) => w !== 'pistol').map((w) => { const g = WEAPONS[w], info = `${g.kind}. Damage ${g.damage}${g.pellets > 1 ? ` x ${g.pellets}` : ''}, best within ${g.range} m.`; return p.guns[w] ? `<div class="item"><div><strong>${g.name}</strong><small>${info} ${kg(g.kg)} empty.</small></div><button class="quiet" data-act="sell:${w}">Sell for ${Math.floor(g.price / 2)}</button></div>` : item(`gun:${w}`, g.name, `${info} ${kg(weightOf(`gun:${w}`, p))} with ${g.mag + g.reserve} rounds. ${level < g.level ? `Costs ${g.price}.` : ''}`); }).join('')}</div>
-    <h3>Grenades</h3><div class="goods">${KINDS.map((k) => item(`throw:${k}`, THROWN[k].name, `${THROWN[k].blurb} Reaches ${THROWN[k].radius} m, you included. ${kg(THROWN[k].kg)}. You carry ${p.throws[k]} of ${THROW.max}.`)).join('')}</div>
+    <h3>Belt</h3><div class="goods">${(['frag', 'flash'] as const).map((k) => item(`throw:${k}`, THROWN[k].name, `${THROWN[k].blurb} Reaches ${THROWN[k].radius} m, you included. ${kg(THROWN[k].kg)}. Your belt has ${onBelt(p)} of ${THROW.belt}.`)).join('')}</div>
+    <h3>Molotov supplies</h3><p class="note">${THROWN.fire.blurb} Make one in your bag from one of each.</p><div class="goods">${PART_ORDER.map((k) => item(`part:${k}`, PARTS[k].name, `${kg(PARTS[k].kg)}. You have ${p.parts[k]} of ${PARTS[k].max}.`)).join('')}</div>
     <h3>Power-ups</h3><div class="goods">${POWER_ORDER.filter((id) => !(practice && id === 'radar')).map((id) => item(`power:${id}`, POWERS[id].name, `${POWERS[id].blurb} for ${POWERS[id].ms / 1000} seconds`)).join('')}</div>
     <div class="actions"><button class="quiet" data-act="leave">Leave the match</button></div>`);
   $('shop').scrollTop = top;
@@ -502,10 +537,13 @@ document.addEventListener('click', (e) => {
   if (a === 'shop') openShop(!shopOpen);
   if (a === 'buy') s.send({ t: 'buy', item: arg as BuyId });
   if (a === 'sell') s.send({ t: 'sell', weapon: arg as WeaponId });
-  if (a === 'patch') patch();
+  if (a === 'bag') openBag(!bagOpen);
+  if (a === 'dress') dress();
+  if (a === 'make') make();
+  if (a === 'grab') grab(arg as Kind);
+  if (a === 'load') loadFrom(arg as WeaponId);
   if (a === 'reload') reload();
   if (a === 'swap') swap();
-  if (a === 'nextkind') nextKind();
   if (a === 'aim') view.aiming = !view.aiming;
 });
 
@@ -517,7 +555,7 @@ function frame() {
   motion.frame();
   if (s && practice && drones.size) runDrones();
   if (s) { tellWhere(now); warn(view.runGrenades(motion.pos), now); }
-  if (cooking) view.showArc(launchNow(), motion.heading, kind);
+  if (cooking && inHand) view.showArc(launchNow(), motion.heading, inHand);
   if (trigger) tryFire();
   view.frame();
   camera.video.style.transform = camera.zoom > 1.001 ? `scale(${camera.zoom})` : '';

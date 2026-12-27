@@ -65,7 +65,16 @@ export const ARMOR = {
 export type ArmorId = keyof typeof ARMOR;
 export const ARMOR_KG = 0.06; // per point of armor
 /** Stops bleeding. Lost health only comes back with a new life. */
-export const MEDPACK = { name: 'Med pack', price: 40, max: 3, kg: 0.3, ms: 2200 };
+export const BANDAGE = { name: 'Bandage', price: 40, max: 3, kg: 0.1, ms: 2200 };
+/** What a molotov is made from. One of each makes one. */
+export const PARTS = {
+  bottle: { name: 'Glass bottle', price: 40, start: 2, max: 3, kg: 0.5 },
+  rag: { name: 'Rag', price: 10, start: 3, max: 5, kg: 0.05 },
+  fluid: { name: 'Lighter fluid', price: 30, start: 2, max: 4, kg: 0.2 },
+};
+export type PartId = keyof typeof PARTS;
+export const PART_ORDER = Object.keys(PARTS) as PartId[];
+export const MAKE_MS = 3500;
 /** Each pack lets you carry more. */
 export const PACKS = [{ name: 'Belt rig', price: 100, kg: 3 }, { name: 'Field pack', price: 175, kg: 3 }, { name: 'Assault pack', price: 250, kg: 3 }];
 /** Score needed for each level, starting with level 1. */
@@ -75,10 +84,10 @@ export const RULES = {
   health: 100,
   maxArmor: 100,
   lives: 3, // times you come back; the next one is the end
-  carryKg: 7,
+  carryKg: 8,
   levelKg: 0.5, // extra carried for each level gained
   startPoints: 100,
-  startPacks: 2,
+  startBandages: 2,
   maxBleed: 5,
   respawnMs: 6000,
   spawnShieldMs: 2500,

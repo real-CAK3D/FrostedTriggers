@@ -177,7 +177,12 @@ export function whizz(side: number) {
 }
 export const pinSound = (vol = 0.7) => { if (ctx && !play('pin', { vol })) { click(0, 2600, 0.3); click(0.12, 1700, 0.2); } };
 /** Tearing open a dressing and winding it on. */
-export const patchSound = () => { if (!ctx) return; const t = ctx.currentTime; hiss(t, 0.22, 0.3, 'bandpass', 2600, 5200, 1.2); for (let i = 0; i < 4; i++) hiss(t + 0.5 + i * 0.38, 0.2, 0.13, 'bandpass', 900, 1900, 0.9); };
+export const dressSound = () => { if (!ctx) return; const t = ctx.currentTime; hiss(t, 0.22, 0.3, 'bandpass', 2600, 5200, 1.2); for (let i = 0; i < 4; i++) hiss(t + 0.5 + i * 0.38, 0.2, 0.13, 'bandpass', 900, 1900, 0.9); };
+/** Straps and heavy cloth. */
+export const bagSound = (open: boolean) => { if (!ctx) return; const t = ctx.currentTime; if (open) { hiss(t, 0.16, 0.3, 'bandpass', 3800, 6200, 1.5); hiss(t + 0.1, 0.34, 0.24, 'lowpass', 1300, 380); } else hiss(t, 0.24, 0.2, 'lowpass', 500, 1300); };
+/** Glass, a splash, then cloth pushed into the neck. */
+export const makeSound = () => { if (!ctx) return; const t = ctx.currentTime; for (const [d, f] of [[0, 3100], [0.09, 3900]]) tone(t + d, 0.16, 0.09, f, f * 0.98); for (let i = 0; i < 9; i++) hiss(t + 0.5 + i * 0.15, 0.13, 0.1, 'bandpass', 700 + i * 90 + Math.random() * 200, 1100 + i * 90, 5); for (let i = 0; i < 4; i++) hiss(t + 2.1 + i * 0.32, 0.2, 0.14, 'bandpass', 1500, 2600, 1); };
+export const grabSound = (glass: boolean) => { if (!ctx) return; if (glass) tone(ctx.currentTime, 0.14, 0.1, 3300, 3200); else play('pin', { vol: 0.35 }); hiss(ctx.currentTime, 0.12, 0.2, 'bandpass', 1800, 3000, 1); };
 export const dangerBeep = () => { if (ctx) tone(ctx.currentTime, 0.07, 0.3, 1900, 1900, 'square'); };
 /** `power` over 0.25 leaves your ears ringing. */
 export function flashSound(metres: number, power: number, side = 0) {

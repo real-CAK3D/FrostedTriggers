@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { WEAPONS, type WeaponId, type Zone } from './catalog';
 import type { Camera } from './camera';
 import { arc, heightAt, THROW, THROWN, type Kind } from './field';
-import { buildDrone, buildThrown, caseMaterial, loadGun, type Gun } from './guns3d';
+import { buildDrone, buildThrown, caseMaterial, loadGun, loadThrown, type Gun } from './guns3d';
 
 const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
 
@@ -152,7 +152,7 @@ export class View {
     this.flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
     this.flash.visible = false;
     this.holder.add(this.flash, this.flashLight);
-    this.hands.add(this.holder, this.keyLight);
+    this.hands.add(this.holder, this.hand, this.keyLight);
     this.buildArc();
     this.world.add(this.ground, this.aimArc);
     addEventListener('resize', () => this.resize());
@@ -236,6 +236,17 @@ export class View {
     }, delay);
   }
 
+  private hand = new THREE.Group();
+  private handAt = 0;
+  /** Holds a grenade or molotov up in the other hand. */
+  inHand(kind: Kind | null) {
+    this.hand.clear(); this.handAt = performance.now();
+    this.wanted = kind;
+    if (!kind) return;
+    const hand = this.hand;
+    loadThrown(kind).then((o) => { const c = o.clone(); c.name = kind; if (this.wanted === kind && !hand.children.length) hand.add(c); }, () => {});
+  }
+  private wanted: Kind | null = null;
   /** 1 = steady. Moving, wounds and a heavy load all raise it. */
   unsteady = 1;
   lowered = false; // both hands busy with a dressing
@@ -438,6 +449,12 @@ export class View {
     // Narrow screens need the weapon closer to the middle or it falls off the edge.
     const side = THREE.MathUtils.clamp(this.handsCam.aspect * 0.75, 0.42, 1);
     const a = this.aim, t = now / 1000, breath = (1 - a * 0.85) * 0.0022 * this.unsteady * this.unsteady;
+    if (this.hand.children.length) {
+      const up = 1 - Math.pow(1 - Math.min(1, (now - this.handAt) / 260), 3);
+      this.hand.position.set(-Math.min(0.135, this.handsCam.aspect * 0.105) + this.lag.x * 0.1, -0.075 - (1 - up) * 0.2 + Math.sin(t * 1.5) * 0.0016 - this.lag.y * 0.1, -0.42);
+      this.hand.scale.setScalar(this.hand.children[0].name === 'fire' ? 0.62 : 0.8); // a whole bottle would hide the target
+      this.hand.rotation.set(0.12, 0.5 + Math.sin(t * 0.8) * 0.03, 0.14 + this.lag.x * 0.4);
+    }
     if (g) {
     this.holder.position.set(
       THREE.MathUtils.lerp(g.fit.hip[0] * side, -(g.fit.sightX ?? 0), a) + Math.sin(t * 0.9) * breath + this.lag.x * 0.12,

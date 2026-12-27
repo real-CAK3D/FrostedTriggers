@@ -50,8 +50,8 @@
     <div id="powers"></div>
     <div class="bar armor"><i></i><span></span></div>
     <div class="bar health"><i></i><span></span></div>
-    <button id="patch" data-act="patch" hidden></button>
-    <div id="throwrow"><button id="frag"><b id="frags"></b></button><button id="nextkind" data-act="nextkind" aria-label="Next grenade type">&#8635;</button></div>
+    <button id="frag" hidden><b id="frags"></b></button>
+    <button id="bagbtn" data-act="bag">Bag</button>
     <button data-act="shop"><b id="points">0</b> Shop</button>
   </div>
   <div id="right">
@@ -61,6 +61,12 @@
   </div>
 </div>
 
+<section id="bag" hidden aria-label="Your gear">
+  <header><b id="bagstate"></b><button data-act="bag">Close</button></header>
+  <div class="belt"><h3>Belt</h3><div id="bagbelt"></div></div>
+  <div class="pouch"><h3>Ammo pouch</h3><div id="bagammo"></div></div>
+  <div class="roll"><h3>Bag</h3><div id="bagroll"></div><div id="bagmake"></div><div class="progress"><i id="making"></i></div></div>
+</section>
 <section id="credits" hidden></section>
 <section id="shop" hidden></section>
 <div id="scan" hidden><p></p><div class="meter"><i></i></div><button data-act="scanstop">Cancel</button></div>

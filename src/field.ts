@@ -12,11 +12,11 @@ export interface Where {
   sees: { id: string; yaw: number; metres: number }[]; // players on camera right now
 }
 export type Kind = 'frag' | 'flash' | 'fire';
-export const THROW = { speed: 14, height: 1.5, lift: 0.35, max: 4 };
+export const THROW = { speed: 14, height: 1.5, lift: 0.35, belt: 2, made: 3 }; // belt: frags and flashbangs together. made: molotovs
 export const THROWN: Record<Kind, { name: string; short: string; blurb: string; price: number; kg: number; start: number; fuseMs: number; radius: number; damage: number; burnMs: number }> = {
   frag: { name: 'Frag grenade', short: 'Frag', blurb: 'Goes off about 2 seconds after it lands. Deadly up close.', price: 90, kg: 0.4, start: 1, fuseMs: 2200, radius: 6, damage: 115, burnMs: 0 },
   flash: { name: 'Flashbang', short: 'Flash', blurb: 'Blinds and deafens. Looking away helps.', price: 60, kg: 0.25, start: 1, fuseMs: 900, radius: 9, damage: 0, burnMs: 0 },
-  fire: { name: 'Molotov', short: 'Molotov', blurb: 'Bursts where it lands and burns for 7 seconds.', price: 110, kg: 0.8, start: 0, fuseMs: 0, radius: 3.2, damage: 13, burnMs: 7000 },
+  fire: { name: 'Molotov', short: 'Molotov', blurb: 'Bursts where it lands and burns for 7 seconds.', price: 0, kg: 0.75, start: 0, fuseMs: 0, radius: 3.2, damage: 13, burnMs: 7000 },
 };
 export const KINDS = Object.keys(THROWN) as Kind[];
 const BURN_EVERY = 500; // fire does its damage this often

@@ -58,7 +58,7 @@ it('survives nonsense from the network', () => {
 it('sells grenades up to the limit', () => {
   const m = newMatch(); join(m, 'a', 'a'); start(m, 0); m.players.a.points = 5000;
   for (let i = 0; i < 9; i++) act(m, 'a', { t: 'buy', item: 'throw:frag' }, 10);
-  expect(m.players.a.throws.frag).toBe(THROW.max);
+  expect(m.players.a.throws.frag + m.players.a.throws.flash).toBe(THROW.belt);
 });
 it('drops a sighting that GPS says is impossible', () => {
   const f = new Field();

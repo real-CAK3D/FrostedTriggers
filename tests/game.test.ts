@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RULES, WEAPONS } from '../src/catalog';
-import { act, blast, burden, cantBuy, carryLimit, join, leave, levelOf, loadOf, newMatch, reloadTime, setMode, start, tick, type Match, type Pellet } from '../src/rules';
+import { act, blast, burden, cantBuy, carryLimit, join, leave, levelOf, loadOf, newMatch, reloadTime, setMode, start, tick, useThrow, type Match, type Pellet } from '../src/rules';
 import { colourBins, identify, metresAway, zoneAt, type Body } from '../src/aim';
 
 function game(mode: 'solo' | 'teams' = 'solo'): Match {
@@ -122,21 +122,21 @@ describe('bleeding', () => {
     expect(seen).toContainEqual(expect.objectContaining({ t: 'hit', to: 'b', from: 'a', out: true, cause: 'bleed', points: 100 }));
     expect(m.players.b.bleed).toBe(0);
   });
-  it('a med pack stops it without giving health back', () => {
+  it('a bandage stops it without giving health back', () => {
     const m = game();
     shoot(m, 5000, at('b', 'arm')); tick(m, 9000);
     const before = m.players.b.health, slow = reloadTime(m.players.b, 9000);
     expect(before).toBeLessThan(86);
-    act(m, 'b', { t: 'patch' }, 9000);
+    act(m, 'b', { t: 'dress' }, 9000);
     expect(act(m, 'b', { t: 'fire', weapon: 'pistol', pellets: [] }, 9500)).toEqual([]); // hands are busy
-    expect(tick(m, 11200)).toContainEqual({ t: 'patched', id: 'b' });
+    expect(tick(m, 11200)).toContainEqual({ t: 'dressed', id: 'b' });
     const after = m.players.b.health; tick(m, 60000);
     expect(m.players.b.health).toBe(after); expect(after).toBeLessThan(before);
-    expect(m.players.b).toMatchObject({ packs: 1, hurtArm: false }); expect(reloadTime(m.players.b, 60000)).toBeLessThan(slow);
+    expect(m.players.b).toMatchObject({ bandages: 1, hurtArm: false }); expect(reloadTime(m.players.b, 60000)).toBeLessThan(slow);
   });
   it('switching weapon stops the dressing', () => {
-    const m = game(); shoot(m, 5000, at('b')); act(m, 'b', { t: 'patch' }, 5100); act(m, 'b', { t: 'hold', weapon: 'pistol' }, 5200); tick(m, 9000);
-    expect(m.players.b.bleed).toBeGreaterThan(0); expect(m.players.b.packs).toBe(2);
+    const m = game(); shoot(m, 5000, at('b')); act(m, 'b', { t: 'dress' }, 5100); act(m, 'b', { t: 'hold', weapon: 'pistol' }, 5200); tick(m, 9000);
+    expect(m.players.b.bleed).toBeGreaterThan(0); expect(m.players.b.bandages).toBe(2);
   });
 });
 
@@ -149,7 +149,7 @@ describe('lives', () => {
     tick(m, 60000);
     expect(m.players.b.outUntil).toBeGreaterThan(1e9);
     expect(m.phase).toBe('live'); // Cy is still in
-    expect(cantBuy(m.players.b, 'medpack', 60000)).toBe('Out');
+    expect(cantBuy(m.players.b, 'bandage', 60000)).toBe('Out');
     for (let i = 0; i < 4; i++) kill(m, 'c', 70000 + i * 10000);
     const score = m.players.a.score;
     expect(tick(m, 100100)).toContainEqual({ t: 'over' });
@@ -192,6 +192,37 @@ describe('levels and weight', () => {
     tick(m, 6000); expect(tick(m, 16100)).toContainEqual({ t: 'found', id: 'a', rounds: 5 }); expect(a.guns.pistol!.reserve).toBe(5);
   });
   it('burns hurt but do not bleed', () => { const m = game(); blast(m, 'a', 'fire', [{ id: 'b', metres: 1 }], 5000); expect(m.players.b.health).toBe(87); expect(m.players.b.bleed).toBe(0); });
+});
+
+describe('bag and belt', () => {
+  it('starts with one of each on the belt, and holds two in any mix', () => {
+    const m = game(), a = m.players.a; a.points = 1000;
+    expect(a.throws).toEqual({ frag: 1, flash: 1, fire: 0 });
+    expect(cantBuy(a, 'throw:frag', 0)).toBe('Belt full');
+    a.throws.flash = 0; act(m, 'a', { t: 'buy', item: 'throw:frag' }, 5000);
+    expect(a.throws.frag).toBe(2); expect(cantBuy(a, 'throw:flash', 0)).toBe('Belt full');
+    expect(cantBuy(a, 'throw:fire', 0)).toBe('Not for sale');
+  });
+  it('makes a molotov from a bottle, a rag and lighter fluid', () => {
+    const m = game(), a = m.players.a;
+    expect(useThrow(m, 'a', 'fire', 5000)).toBe(false);
+    act(m, 'a', { t: 'make' }, 5000); expect(a.throws.fire).toBe(0);
+    expect(shoot(m, 6000, at('b'))).toEqual([]); // hands are full
+    expect(tick(m, 8500)).toContainEqual({ t: 'made', id: 'a' });
+    expect(a.throws.fire).toBe(1); expect(a.parts).toEqual({ bottle: 1, rag: 2, fluid: 1 });
+    expect(useThrow(m, 'a', 'fire', 9000)).toBe(true);
+    act(m, 'a', { t: 'make' }, 10000); tick(m, 14000);
+    expect(act(m, 'a', { t: 'make' }, 15000)[0].t).toBe('refused'); // out of bottles
+    a.points = 100; for (const k of ['bottle', 'fluid'] as const) act(m, 'a', { t: 'buy', item: `part:${k}` }, 15000);
+    expect(a.points).toBe(30); expect(act(m, 'a', { t: 'make' }, 15000)).toEqual([]); expect(a.busyUntil).toBeGreaterThan(0);
+  });
+  it('wastes nothing when interrupted, and a wound comes first', () => {
+    const m = game(), a = m.players.a;
+    act(m, 'a', { t: 'make' }, 5000); act(m, 'a', { t: 'hold', weapon: 'pistol' }, 6000); tick(m, 9000);
+    expect(a.parts.bottle).toBe(2); expect(a.throws.fire).toBe(0);
+    act(m, 'b', { t: 'fire', weapon: 'pistol', pellets: [at('a')] }, 9000); act(m, 'a', { t: 'make' }, 9100); act(m, 'a', { t: 'dress' }, 9200);
+    expect(tick(m, 11500)).toContainEqual({ t: 'dressed', id: 'a' }); expect(a.parts.bottle).toBe(2);
+  });
 });
 
 it('ends on time and keeps scores when someone drops', () => {

@@ -27,12 +27,14 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 
 Phones only allow the camera on `https://` addresses (or `localhost`), so put `dist/` on any HTTPS host to play.
 
-On a computer: move the mouse to look, click to shoot, right-click to aim, R reload, B shop, Q switch weapon, G throw, F next grenade type, WASD to walk, H med pack.
+On a computer: move the mouse to look, click to shoot, right-click to aim, R reload, B shop, Q switch weapon, G throw, F grab the next grenade, WASD to walk, I bag, H bandage.
 
 ## Rules
 
 - Shots pay by where they land: head 50, chest 25, gut 20, arm or leg 15, hand or foot 10. Each hit in a row pays 10% more, up to 50%. A tag pays 100, a headshot tag 50 on top.
-- Wounds bleed until dressed with a med pack. Lost health only comes back with a new life. Bleeding out counts as a tag for whoever caused it.
+- The Bag button opens your gear while the match carries on: the belt holds two frags or flashbangs in any mix, the pouch holds spare rounds, and the bag holds bandages and molotov supplies. Grab something to throw it.
+- Molotovs are made, not bought: one bottle, one rag and one lighter fluid each.
+- Wounds bleed until bandaged. Lost health only comes back with a new life. Bleeding out counts as a tag for whoever caused it.
 - Three come-backs. The fourth time is final, and the last player or team standing gets a bonus.
 - Score raises your level during the match. Levels unlock weapons and let you carry a little more.
 - Guns, rounds, armor and grenades all weigh something. Over the limit you can't buy; close to it you reload slower and shake more. Packs from the shop raise the limit.

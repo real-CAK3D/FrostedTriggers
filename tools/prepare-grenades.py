@@ -69,5 +69,12 @@ if name == 'fire': # paint out the beer label and the printed cap
     for _ in range(4): blue = blue | np.roll(blue, 1, 0) | np.roll(blue, -1, 0) | np.roll(blue, 1, 1) | np.roll(blue, -1, 1)
     c[blue] = np.array([.30, .29, .27]) * (.55 + .9 * c[blue].min(-1, keepdims=True))
     a[..., :3] = c; i.pixels.foreach_set(a[::-1].ravel()); i.update(); i.pack(); print('LABEL painted', brown.round(2), int(blue.sum()))
+if name == 'fire': # the bag shows the bottle and the rag before they are put together, so keep them as two parts
+    bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT'); bpy.ops.mesh.remove_doubles(threshold=1e-6); bpy.ops.mesh.separate(type='LOOSE'); bpy.ops.object.mode_set(mode='OBJECT')
+    parts = meshes(); cloth = max(parts, key=lambda q: len(q.data.vertices))
+    for q in parts: q.select_set(q is not cloth)
+    bpy.context.view_layer.objects.active = next(q for q in parts if q is not cloth); bpy.ops.object.join()
+    b = bpy.context.view_layer.objects.active; b.name = b.data.name = 'bottle'; cloth.name = cloth.data.name = 'rag'
+    print('INFO parts', [(q.name, len(q.data.polygons)) for q in meshes()])
 bpy.ops.export_scene.gltf(filepath=f'{ROOT}/public/guns/{name}.glb', export_format='GLB', export_image_format='WEBP', export_image_quality=86, export_animations=False)
-P = pts([o]); print('INFO', name, len(o.data.polygons), 'faces', round(os.path.getsize(f'{ROOT}/public/guns/{name}.glb') / 1e6, 2), 'MB', P.min(0).round(3), P.max(0).round(3))
+P = pts(meshes()); print('INFO', name, sum(len(q.data.polygons) for q in meshes()), 'faces', round(os.path.getsize(f'{ROOT}/public/guns/{name}.glb') / 1e6, 2), 'MB', P.min(0).round(3), P.max(0).round(3))

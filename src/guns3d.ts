@@ -111,7 +111,7 @@ const thrown = new Map<Kind, Promise<THREE.Object3D>>();
 export function loadThrown(kind: Kind): Promise<THREE.Object3D> {
   let p = thrown.get(kind);
   if (!p) {
-    p = loader.loadAsync(`./guns/${kind}.glb?v=1`).then(({ scene }) => { scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (m) m.envMapIntensity = 1.4; }); return scene; });
+    p = loader.loadAsync(`./guns/${kind}.glb?v=2`).then(({ scene }) => { scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (m) m.envMapIntensity = 1.4; }); return scene; });
     p.catch(() => thrown.delete(kind));
     thrown.set(kind, p);
   }
