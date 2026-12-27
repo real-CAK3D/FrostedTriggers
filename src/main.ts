@@ -17,6 +17,7 @@ import { along, launchFor, len, THROW, THROWN, type Kind, type Vec, type Wall } 
 import { Camera } from './camera';
 import { hostSession, joinSession, type Handlers, type Session } from './net';
 import { Motion, View } from './view';
+import { Wounds } from './wounds';
 import * as sound from './audio';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -27,6 +28,9 @@ const camera = new Camera($<HTMLVideoElement>('video'));
 const view = new View($<HTMLCanvasElement>('view'), camera);
 const motion = new Motion(view);
 const marks = $<HTMLCanvasElement>('marks');
+const wounds = new Wounds($<HTMLCanvasElement>('blood'), $<HTMLCanvasElement>('holes'));
+/** Fades the glass clean. */
+function heal() { document.body.classList.add('healed'); setTimeout(() => { wounds.clear(); document.body.classList.remove('healed'); }, 520); }
 const frost = new Frost($('pane'), $<HTMLCanvasElement>('view'));
 
 let session: Session | null = null;
@@ -139,6 +143,7 @@ function openPage(id: PageId | null) {
 function applySettings() {
   const b = document.body;
   sound.setVolume(settings.volume / 100);
+  wounds.amount = settings.blood; document.body.dataset.blood = settings.blood; if (settings.blood === 'off') wounds.clear();
   view.steady = settings.soft; if (view.battery !== settings.battery) { view.battery = settings.battery; view.resize(); }
   b.classList.toggle('lefty', settings.hand === 'left'); b.classList.toggle('bigbuttons', settings.buttons === 'large'); b.classList.toggle('soft', settings.soft);
   b.dataset.sight = settings.sight; b.dataset.sightsize = settings.sightSize;
@@ -540,6 +545,7 @@ function onEvent(e: GameEvent) {
     if (e.to === mine) {
       sound.hurtSound(); buzz(e.out ? [200, 60, 300] : 90); view.rattled = Math.min(1.2, view.rattled + 0.5);
       if (e.ducked && !e.out) notice(`Ducking saved you. ${e.damage} damage instead of ${Math.round(e.damage / DUCK.blast)}`, 2200);
+      if (!e.cause && e.weapon !== 'fire') wounds.hit(e.weapon in THROWN ? 'blast' : 'bullet', e.armor ? e.damage * 0.4 : e.damage);
       $('hurt').animate([{ opacity: Math.min(1, 0.4 + e.damage / 60) }, { opacity: 0 }], { duration: 650 });
       if (e.out) { fellSeen = performance.now(); film.stop(); sound.stopHandling(); trigger = false; view.aiming = false; letGo(false); }
     }
@@ -551,12 +557,12 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n), side = flashAt ? sideOf(flashAt) : 0; if (e.kind === 'flash') sound.flashSound(d ?? 40, 0, side); else if (e.kind === 'fire') sound.fireSound(d ?? 40, side); else { sound.explosion(d ?? 40, side); if (d !== null && d < 12 && !me()?.outUntil) { const power = (1 - d / 12) * (isLow() ? 0.5 : 1); sound.deafen(power); view.rattled = Math.min(1.2, view.rattled + power); if (isLow()) view.shake *= 0.5; } } if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
   else if (e.t === 'bought' && e.id === mine) { sound.chime(true); buzz(20); }
   else if (e.t === 'refused' && e.id === mine) { sound.chime(false); toast(e.why); }
-  else if (e.t === 'back' && e.id === mine) notice(`Back in. ${e.left > 1 ? `${e.left} lives left` : e.left ? '1 life left' : 'This is your last life'}`, 2600);
+  else if (e.t === 'back' && e.id === mine) { heal(); notice(`Back in. ${e.left > 1 ? `${e.left} lives left` : e.left ? '1 life left' : 'This is your last life'}`, 2600); }
   else if (e.t === 'level' && e.id === mine) { const g = WEAPON_ORDER.find((w) => WEAPONS[w].level === e.level); sound.chime(true); buzz([20, 40, 20]); notice(`Level ${e.level}. ${g ? `${WEAPONS[g].name} unlocked` : 'You can carry more'}`, 2600); }
   else if (e.t === 'down') {
     if (e.id !== mine && session?.match.players[e.id]?.team === me()?.team) { sound.dangerBeep(); buzz([60, 60, 60]); notice(`${nameOf(e.id)} is down. Get to them`, 2600); const at = e.rel?.[mine]; if (at) view.setPost(e.id, [at[0] + motion.pos[0], at[1] + motion.pos[1]], 0.9, 0x5dff6a); }
   }
-  else if (e.t === 'revived') { if (e.id === mine) { sound.chime(true); buzz([30, 40, 60]); notice(`${nameOf(e.by)} got you up. ${REVIVE.health} health`, 2600); } else if (e.by === mine) { sound.chime(true); buzz(40); notice(`${nameOf(e.id)} is up`); } reviving(false); feed(`${nameOf(e.by)} revived ${e.id === mine ? 'you' : nameOf(e.id)}`); }
+  else if (e.t === 'revived') { if (e.id === mine) { heal(); sound.chime(true); buzz([30, 40, 60]); notice(`${nameOf(e.by)} got you up. ${REVIVE.health} health`, 2600); } else if (e.by === mine) { sound.chime(true); buzz(40); notice(`${nameOf(e.id)} is up`); } reviving(false); feed(`${nameOf(e.by)} revived ${e.id === mine ? 'you' : nameOf(e.id)}`); }
   else if (e.t === 'foul') {
     if (e.id === mine) { sound.dangerBeep(); buzz([80, 60, 80]); notice(e.why === 'walk' ? (e.warning ? 'You are down. Stay where you are' : 'You walked away while down. That cost you a life') : e.warning ? 'You are out. No shooting until you are back' : `Shooting while out. ${FAIR.fine} points taken`, 3200); }
     if (!e.warning) { feed(`${nameOf(e.id)} broke the rules: ${e.why === 'walk' ? 'walked away while down' : 'kept shooting while out'}`); if (e.id !== mine) notice(`${nameOf(e.id)} ${e.why === 'walk' ? 'walked away while down' : 'kept shooting while out'}`, 2600); }
@@ -566,10 +572,10 @@ function onEvent(e: GameEvent) {
     else if (e.from === mine) feed(`${nameOf(e.id)} was behind a wall`);
   }
   else if (e.t === 'zone') { const ours = me() && e.side === teamOf(me()!); sound.chime(!!ours); buzz(ours ? 40 : [40, 40, 40]); notice(ours ? 'The zone is yours. Stay in it' : 'You lost the zone', 2200); }
-  else if (e.t === 'dressed' && e.id === mine) { sound.chime(true); notice('Bleeding stopped'); }
+  else if (e.t === 'dressed' && e.id === mine) { wounds.wipe(); sound.chime(true); notice('Bleeding stopped'); }
   else if (e.t === 'made' && e.id === mine) { sound.chime(true); buzz(30); notice('Molotov ready. It is in your bag'); }
   else if (e.t === 'found' && e.id === mine) { sound.switchSound(); notice(`You found ${e.rounds} loose rounds`); }
-  else if (e.t === 'start') { film.stop(); recorder.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
+  else if (e.t === 'start') { film.stop(); recorder.clear(); wounds.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
   else if (e.t === 'over') { saveRecord(true); sound.chime(true); buzz(400); }
 }
 
@@ -762,7 +768,7 @@ function frame() {
   if (cooking && inHand) view.showArc(launchNow(), motion.heading, inHand);
   if (trigger) tryFire();
   if (view.onHome) view.pane = $('pane').getBoundingClientRect();
-  view.frame(); if (screenName === 'play') { record(now); film.frame(now); }
+  view.frame(); if (screenName === 'play') { record(now); film.frame(now); const p = me(); wounds.frame(now, !!p && p.bleed > 0 && !p.outUntil); }
   if (view.onHome) frost.frame(now);
   const c = view.crouch; camera.video.style.transform = camera.zoom > 1.001 || c > 0.01 ? `translateY(${-c * 7}%) scale(${camera.zoom * (1 + c * 0.16)})` : '';
   if (scan) runScan(now);
@@ -836,5 +842,5 @@ applySettings();
 showcase(0);
 show('home');
 frame();
-if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');
