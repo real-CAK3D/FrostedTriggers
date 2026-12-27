@@ -1,5 +1,6 @@
 // The real place, from OpenStreetMap, as plain shapes in metres from the marked spot. No browser code except the one request.
 import type { Vec } from './field';
+import { inside, near } from './loot';
 
 export interface Land { homes: { p: Vec[]; h: number }[]; roads: { p: Vec[]; w: number }[]; green: Vec[][]; water: Vec[][]; fences: Vec[][]; trees: Vec[] }
 type Tags = Record<string, string>;
@@ -7,7 +8,7 @@ interface Way { type: string; tags?: Tags; geometry?: { lat: number; lon: number
 export const LAND_REACH = 110; // metres around the spot
 const LIMIT = 400;
 
-const ROAD: Record<string, number> = { motorway: 12, trunk: 11, primary: 9, secondary: 8, tertiary: 7, residential: 6, unclassified: 6, living_street: 5, service: 3.5, pedestrian: 4, track: 2.5, footway: 1.5, path: 1.2, cycleway: 1.8, steps: 1.5 };
+const ROAD: Record<string, number> = { motorway: 12, trunk: 11, primary: 9, secondary: 8, tertiary: 7, residential: 6, unclassified: 6, living_street: 5, service: 3.5, pedestrian: 3, track: 2.5, footway: 1.5, path: 1.2, cycleway: 1.8, steps: 1.5 };
 /** Turns OpenStreetMap's answer into shapes around the spot. */
 export function shapesFrom(elements: Way[], lat: number, lon: number): Land {
   const k = 111320 * Math.cos((lat * Math.PI) / 180), at = (g: { lat: number; lon: number }): Vec => [Math.round((g.lon - lon) * k * 10) / 10, Math.round((g.lat - lat) * 111320 * 10) / 10];
@@ -26,6 +27,12 @@ export function shapesFrom(elements: Way[], lat: number, lon: number): Land {
     }
   }
   return out;
+}
+/** Why this is a bad place for a crate, going by the map. Roads count when cars use them. */
+export function danger(l: Land, p: Vec): 'building' | 'road' | 'water' | null {
+  if (l.homes.some((h) => inside(p, h.p))) return 'building';
+  if (l.roads.some((r) => r.w >= 3.5 && r.p.some((q, i) => i > 0 && near([r.p[i - 1], q], p) < r.w / 2 + 1))) return 'road';
+  return l.water.some((w) => inside(p, w)) ? 'water' : null;
 }
 /** Asks OpenStreetMap what is around here. Only the host's phone does this, once, after a tap. The place is rounded to about 10 m. */
 export async function fetchLand(lat: number, lon: number): Promise<Land> {

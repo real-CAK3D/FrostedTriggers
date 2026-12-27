@@ -2,6 +2,7 @@
 import { len, type Vec, type Wall } from './field';
 import { LAND_REACH, type Land } from './land';
 import type { Crate, Ring } from './loot';
+import { FOOT, THINGS, type Placed } from './plan';
 
 interface Look { name: string; blurb: string; ground: string; speck: [string, string]; green: string; tree: [string, string]; water: string; road: string; kerb: string; roof: string[]; wall: string; line: string; floor: [string, string]; ink: string; halo: string; places: string[]; air: { tint: string; size: number; fall: number; drift: number; n: number; glow: boolean }; wash: string }
 export const THEMES: Record<string, Look> = {
@@ -12,7 +13,7 @@ export const THEMES: Record<string, Look> = {
 };
 export const themeOf = (id: string) => THEMES[id] ?? THEMES.frost;
 
-export interface Seen { walls: Wall[]; land: Land | null; theme: string; reach: number; crates: Crate[]; ring: Ring | null; zone: number | null; now: number; you: Vec; yaw: number; mates: { at: Vec; name: string }[]; foes: { at: Vec; age: number }[] }
+export interface Seen { walls: Wall[]; land: Land | null; theme: string; reach: number; crates: Crate[]; ring: Ring | null; zone: number | null; now: number; you: Vec; yaw: number; mates: { at: Vec; name: string }[]; foes: { at: Vec; age: number }[]; edge?: number; make?: { things: Placed[]; picked: number; wall: number; line: Wall | null } } // edge: how far the play area goes. make: a map being made
 /** Same place, same numbers: shuffles that don't change from phone to phone. */
 const fixed = (seed: number) => () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
 type G = CanvasRenderingContext2D;
@@ -67,6 +68,19 @@ const ringOn = (g: G, s: Seen, k: number, far: number, thick: number) => {
   g.beginPath(); g.arc(r.at[0] * k, -r.at[1] * k, r.r * k, 0, 7); g.strokeStyle = '#ff4b3a'; g.lineWidth = thick; g.stroke();
   g.beginPath(); g.arc(r.to.at[0] * k, -r.to.at[1] * k, r.to.r * k, 0, 7); g.strokeStyle = '#fff'; g.setLineDash([thick * 2.5, thick * 2]); g.lineWidth = thick * 0.8; g.stroke(); g.setLineDash([]);
 };
+/** Things on a map being made: a crate in the colour of what it holds, or a parachute. */
+const plans = (g: G, s: Seen, k: number, r: number) => {
+  const m = s.make; if (!m) return; const line = ([a, b, low]: Wall, tint: string) => { trace(g, [a, b], k); g.strokeStyle = '#13212a'; g.lineWidth = r * 0.9; g.stroke(); g.strokeStyle = tint; g.lineWidth = r * 0.5; g.setLineDash(low ? [r, r * 0.8] : []); g.stroke(); g.setLineDash([]); };
+  if (m.line) line(m.line, '#ff6a13'); if (s.walls[m.wall]) line(s.walls[m.wall], '#ff6a13');
+  m.things.forEach((t, i) => {
+    g.save(); g.translate(t.at[0] * k, -t.at[1] * k); if (len(t.at) > (s.edge ?? 1e9)) g.globalAlpha = 0.4;
+    if (i === m.picked) { g.beginPath(); g.arc(0, 0, r * 2, 0, 7); g.fillStyle = 'rgba(255,255,255,.45)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = r * 0.25; g.stroke(); }
+    g.fillStyle = THINGS[t.kind].tint; g.strokeStyle = '#13212a'; g.lineWidth = r * 0.22;
+    if (t.kind === 'drop') { g.beginPath(); g.arc(0, -r * 0.3, r * 1.2, Math.PI, 0); g.closePath(); g.fill(); g.stroke(); g.beginPath(); g.moveTo(-r * 1.1, -r * 0.3); g.lineTo(-r * 0.3, r * 0.6); g.moveTo(r * 1.1, -r * 0.3); g.lineTo(r * 0.3, r * 0.6); g.stroke(); g.beginPath(); g.rect(-r * 0.4, r * 0.5, r * 0.8, r * 0.7); g.fill(); g.stroke(); }
+    else { g.beginPath(); g.rect(-r, -r * 0.75, r * 2, r * 1.5); g.fill(); g.stroke(); g.beginPath(); g.moveTo(-r, -r * 0.2); g.lineTo(r, -r * 0.2); g.stroke(); }
+    g.restore();
+  });
+};
 const things = (g: G, s: Seen, k: number, r: number, turn: number, label: string | null) => {
   const spot = (at: Vec, f: () => void) => { g.save(); g.translate(at[0] * k, -at[1] * k); g.rotate(turn); f(); g.restore(); };
   if (s.zone !== null) { g.beginPath(); g.arc(0, 0, s.zone * k, 0, 7); g.fillStyle = 'rgba(255,255,255,.25)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = r * 0.3; g.stroke(); }
@@ -89,17 +103,23 @@ export function mini(c: HTMLCanvasElement, s: Seen) {
   for (const x of s.crates) if (!x.emptyAt) rim(x.at, x.drop ? '#ff6a13' : x.openAt ? '#ffd9a0' : '#b98a4e'); for (const m of s.mates) rim(m.at, '#5dff6a');
   g.save(); g.translate(R, R); arrow(g, 6 * d); g.restore(); g.beginPath(); g.arc(R, R, R - d, 0, 7); g.strokeStyle = 'rgba(237,244,247,.7)'; g.lineWidth = 2 * d; g.stroke();
 }
+/** Pixels to the metre on the whole map, before screen sharpness. */
+const scaleOf = (c: HTMLCanvasElement, reach: number) => Math.min(c.clientWidth, c.clientHeight) / (reach * 2.3);
+/** The place on the ground under a finger. */
+export function under(c: HTMLCanvasElement, reach: number, x: number, y: number): { at: Vec; metre: number } { const b = c.getBoundingClientRect(), k = scaleOf(c, reach); return { at: [(x - b.left - b.width / 2) / k, -(y - b.top - b.height / 2) / k], metre: k }; }
 /** The whole map, north up. */
 export function full(c: HTMLCanvasElement, s: Seen) {
   const d = fit(c), g = c.getContext('2d')!, t = themeOf(s.theme), W = c.width, H = c.height, side = Math.min(W, H), reach = s.reach * 1.15, k = side / (reach * 2); if (!side) return;
   g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = t.ground; g.fillRect(0, 0, W, H); g.translate(W / 2, H / 2);
   const wide = Math.max(W, H) / side, r = Math.min(LAND_REACH * 1.1, reach * wide), pk = Math.min(60, 2000 / (r * 2)), p = paper('full', { ...s, reach: r }, pk), px = (p.width / pk) * k; g.drawImage(p, -px / 2, -px / 2, px, px);
-  const step = reach > 60 ? 25 : reach > 20 ? 10 : reach > 8 ? 5 : 1; g.strokeStyle = t.ink; g.globalAlpha = 0.16; g.lineWidth = d; g.beginPath(); for (let v = -Math.ceil((r * 1.1) / step) * step; v <= r * 1.1; v += step) { g.moveTo(v * k, -H); g.lineTo(v * k, H); g.moveTo(-W, v * k); g.lineTo(W, v * k); } g.stroke(); g.globalAlpha = 1;
+  const ft = reach > 60 ? 100 : reach > 20 ? 25 : reach > 8 ? 10 : 5, step = ft * FOOT; g.strokeStyle = t.ink; g.globalAlpha = 0.16; g.lineWidth = d; g.beginPath(); for (let v = -Math.ceil((r * 1.1) / step) * step; v <= r * 1.1; v += step) { g.moveTo(v * k, -H); g.lineTo(v * k, H); g.moveTo(-W, v * k); g.lineTo(W, v * k); } g.stroke(); g.globalAlpha = 1;
   ringOn(g, s, k, Math.max(W, H), 3 * d); g.textAlign = 'center'; g.lineJoin = 'round';
   g.font = `700 ${19 * d}px "Barlow Condensed", sans-serif`; const used: number[][] = []; for (const q of places(s)) { const w = g.measureText(q.name).width / 2 + 5 * d, x = q.at[0] * k, y = -q.at[1] * k; if (used.some((u) => Math.abs(u[0] - x) < u[2] + w && Math.abs(u[1] - y) < 24 * d)) continue; used.push([x, y, w]); g.strokeStyle = t.halo; g.lineWidth = 4 * d; g.strokeText(q.name, q.at[0] * k, -q.at[1] * k); g.fillStyle = t.ink; g.fillText(q.name, q.at[0] * k, -q.at[1] * k); }
+  if (s.edge) { g.beginPath(); g.arc(0, 0, s.edge * k, 0, 7); g.strokeStyle = t.halo; g.lineWidth = 5 * d; g.stroke(); g.strokeStyle = t.ink; g.lineWidth = 2 * d; g.setLineDash([9 * d, 7 * d]); g.stroke(); g.setLineDash([]); }
+  if (s.make) { g.strokeStyle = t.ink; g.fillStyle = t.halo; g.lineWidth = 2 * d; g.beginPath(); g.arc(0, 0, 5 * d, 0, 7); g.fill(); g.stroke(); } plans(g, s, k, 9 * d);
   things(g, s, k, 8 * d, 0, `600 ${16 * d}px "Barlow Condensed", sans-serif`);
   g.save(); g.translate(s.you[0] * k, -s.you[1] * k); g.rotate(-s.yaw); arrow(g, 10 * d); g.restore();
-  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = t.ink; g.strokeStyle = t.halo; g.lineWidth = 4 * d; g.textAlign = 'left'; g.font = `600 ${15 * d}px "Barlow Condensed", sans-serif`; const bar = `${step} m`, x = 14 * d, y = H - 14 * d; g.strokeText(bar, x, y - 8 * d); g.fillText(bar, x, y - 8 * d); g.strokeRect(x, y - 3 * d, step * k, 3 * d); g.fillRect(x, y - 3 * d, step * k, 3 * d);
+  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = t.ink; g.strokeStyle = t.halo; g.lineWidth = 4 * d; g.textAlign = 'left'; g.font = `600 ${15 * d}px "Barlow Condensed", sans-serif`; const bar = `${ft} ft`, x = 14 * d, y = H - 14 * d; g.strokeText(bar, x, y - 8 * d); g.fillText(bar, x, y - 8 * d); g.strokeRect(x, y - 3 * d, step * k, 3 * d); g.fillRect(x, y - 3 * d, step * k, 3 * d);
 }
 /** A strip of directions across the top, with marks for what matters. `north` is false when nobody knows where north is. */
 export function compass(c: HTMLCanvasElement, s: Seen, north: boolean) {

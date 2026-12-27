@@ -67,6 +67,8 @@ const guide = () => `
   <p>One life, no shop. Everything comes from crates. A red circle closes in, and standing outside it costs health. White dashes on the map show where it stops next. Anyone knocked out for good leaves their gear behind.</p>
   <h3>Map and compass</h3>
   <p>The strip at the top is your compass and the round map turns with you. Tap it for the whole map. The host picks how the place looks, and outdoors can load the real streets and houses. Crates are boxes, teammates are green, and enemies show in red for a moment when they fire.</p>
+  <h3>Make a map</h3>
+  <p>The host can tap Make a map in the lobby. Set how far the play area reaches, from 10 to 150 ft, tap to place crates and supply drops, and drag to move them. You can also place them through the camera, right where you point. Indoors, draw your rooms or mark the walls first. Save a map and it is there next time: stand on the same spot, aim at the same thing, and it turns to fit.</p>
   <h3>Get better gear</h3>
   <p>Points buy ammo, armor, bandages and guns. Your score also raises your level, up to ${LEVELS.length}, which unlocks heavier weapons. Everything has a weight, so you can't carry it all.</p>
   <h3>Keep it on your phone</h3>

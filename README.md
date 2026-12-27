@@ -56,6 +56,7 @@ On a computer: move the mouse to look, click to shoot, right-click to aim, R rel
 - Crates (`src/loot.ts`, `src/crate3d.ts`): an open crate shows on everyone's map, and what you leave behind stays for the next player. Found guns need no level but still weigh the same.
 - Last one standing: one life, no shop, and a circle that closes in stages. Anyone out for good leaves their gear in a crate.
 - Map (`src/map.ts`, `src/land.ts`): indoors it is drawn from the marked walls. Outdoors the host can load real streets and buildings from OpenStreetMap, which sends the location rounded to about 10 m to its Overpass service. Map data © OpenStreetMap contributors, ODbL.
+- Map maker (`src/maker.ts`, `src/plan.ts`): the host sets the play area (10 to 150 ft), places crates, supply drops, walls and low cover on the map or through the camera, and can save up to 12 maps on the phone. A saved map turns to match when the host stands on the same spot and aims at the same thing. The layout stays on the host's phone until the match starts. Random crates keep off mapped roads, buildings and water; placing one there by hand gives a warning.
 - Leaderboard (`src/board.ts`): posting sends the player name and that match's numbers to a Supabase function, which keeps one best score per phone and match type. Points and totals stay on the phone. Scores come from the phone, so a determined cheat could post a false one within the limits.
 
 The numbers are in `src/catalog.ts` and `src/field.ts`.

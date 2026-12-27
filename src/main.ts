@@ -16,12 +16,13 @@ import { identify, LOOK_SIZE, metresAway, mismatch, shapeOf, zoneAt, type Body }
 import { RoomScan, type Spot } from './scan';
 import { compass, full, mini, THEMES, themeOf, type Seen } from './map';
 import { AREAS, LOOT, placeCrate, reachOf, type Crate } from './loot';
-import { fetchLand, shapesFrom, type Land } from './land';
+import { createMaker, ft } from './maker';
+import { danger, fetchLand, shapesFrom, type Land } from './land';
 import * as board from './board';
-import { cantTake, ground, hasLoot, livesOf } from './rules';
+import { cantTake, ground, hasLoot, livesOf, playReach } from './rules';
 import { along, from as shifted, len, THROW, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, fly, LOW } from './flight';
-import { plan, setupBody, setupHead, wallsLive, type Here, type Step } from './setup';
+import { plan, setupBody, setupHead, itemsLive, wallsLive, type Here, type Step } from './setup';
 import { Camera } from './camera';
 import { hostSession, joinSession, type Handlers, type Session } from './net';
 import { Motion, View } from './view';
@@ -138,7 +139,7 @@ function leaveMatch() {
   if (session?.match.phase === 'live') saveRecord(false);
   session?.close(); session = null; practice = false; scan = null;
   document.body.classList.remove('scanning'); $('scan').hidden = true;
-  step = null; testAt = 0; scan3d.clear(); land = null; foes.length = 0; view.real.end(); motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
+  step = null; testAt = 0; scan3d.clear(); maker.reset(); land = null; foes.length = 0; view.real.end(); motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
   if (document.fullscreenElement) void document.exitFullscreen();
   held = 'pistol';
   show('home');
@@ -211,9 +212,9 @@ function startPractice() {
   const base = motion.heading;
   // Practice puts the marked spot just ahead of you, so you can play without walking.
   zoneSpot = along(motion.yaw, 1).map((v, i) => v + motion.pos[i]) as Vec; view.clearCrates();
-  ground.blocks = []; ground.ok = view.real.on ? roomy : undefined;
+  maker.reset(); ground.ok = view.real.on ? roomy : undefined;
   session!.direct((m, now) => {
-    m.minutes = 5; m.real = settings.rules === 'realistic'; m.still = true; m.goal = settings.game; m.radius = 4; m.loot = true; m.theme = settings.theme; m.area = view.real.on ? 3.4 : 7; m.walls = []; m.useWalls = false;
+    m.minutes = 5; m.real = settings.rules === 'realistic'; m.still = true; m.goal = settings.game; m.radius = 4; m.loot = true; m.theme = settings.theme; m.area = view.real.on ? 3.4 : 7; m.sized = false; m.walls = []; m.useWalls = false;
     m.players[session!.me].team = 1;
     for (let i = 0; i < 4; i++) {
       const id = `drone${i}`;
@@ -267,7 +268,7 @@ function placeZone(fresh = false) {
   const m = s.match, lobbyNow = m.phase === 'lobby', first = s.host && lobbyNow && (fresh || m.facing === null);
   if (lobbyNow) motion.aim(first ? motion.yaw : m.facing ?? motion.yaw);
   zoneSpot = [...motion.pos] as Vec; sentWhere = 0; tellWhere(performance.now());
-  s.send({ t: 'place', ...(first ? { yaw: motion.yaw, fresh } : {}) }); buzz(40); sound.chime(true); toast(lobbyNow ? 'Lined up' : 'Spot marked');
+  s.send({ t: 'place', ...(first ? { yaw: motion.yaw, fresh } : {}) }); if (s.host && lobbyNow) maker.marked(m.facing, fresh); buzz(40); sound.chime(true); toast(lobbyNow ? 'Lined up' : 'Spot marked');
 }
 /** The marked room, measured from where you stand. */
 function roomHere() {
@@ -287,19 +288,21 @@ function pointedAt(): Vec | null {
 /** Every frame: walls standing in the camera picture, the pin you are pointing with, the test throw. */
 function aimSetup(s: Session) {
   const m = s.match, placed = !!me()?.placed, marking = step === 'walls' && placed && !scan && !guess, at = marking ? pointedAt() : null, real = (p: Vec): Vec => [p[0] + zoneSpot[0], p[1] + zoneSpot[1]];
+  if (step === 'items' && placed) { const at = pointedAt(); view.preview(at && real(at), null, undefined, m.indoor); }
   view.setWalls(!placed ? [] : guess ?? m.walls, zoneSpot, m.indoor, true);
-  view.preview(at && real(at), marking && m.corner ? real(m.corner) : null, lowCover ? LOW : undefined, m.indoor);
+  if (step !== 'items') view.preview(at && real(at), marking && m.corner ? real(m.corner) : null, lowCover ? LOW : undefined, m.indoor);
   view.showArc(step === 'test' && placed && !testAt && !scan ? fly('frag', motion.yaw, launchNow(), roomHere()) : null);
 }
 function drawSetup(s: Session) {
   if (!step) return;
   const m = s.match, placed = !!me()?.placed;
   if (!s.host) step = 'spot';
-  put($('setuphead'), setupHead(m, step, s.host));
-  const h: Here = { host: s.host, me: s.me, placed, at: step === 'walls' && placed ? pointedAt() : null, you: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], yaw: motion.yaw, low: lowCover, tall: settings.tall, ar: view.real.on, sees: view.real.hasDepth, guess, esc };
+  put($('setuphead'), setupHead(m, step, s.host, ground.plan.length > 0));
+  const h: Here = { host: s.host, me: s.me, placed, at: (step === 'walls' || step === 'items') && placed ? pointedAt() : null, you: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], yaw: motion.yaw, low: lowCover, tall: settings.tall, ar: view.real.on, sees: view.real.hasDepth, guess, things: ground.plan, kind: maker.kind, loaded: maker.loaded, esc };
   put($('setupbody'), setupBody(m, step, h));
   const live = document.getElementById('setuplive');
-  if (live) { put(live, wallsLive(m, h)); const add = $('setupbody').querySelector<HTMLButtonElement>('[data-act="wall:corner"]'); if (add) add.disabled = !h.at; }
+  if (live && step === 'items') { put(live, itemsLive(m, h)); $('setupbody').querySelector<HTMLButtonElement>('[data-act="put:aim"]')!.disabled = !h.at; }
+  else if (live) { put(live, wallsLive(m, h)); const add = $('setupbody').querySelector<HTMLButtonElement>('[data-act="wall:corner"]'); if (add) add.disabled = !h.at; }
   $('reticle').hidden = !!guess || step === 'people' || (step === 'spot' && placed);
 }
 // ---- Learning the real room -----------------------------------------------------------------------
@@ -352,14 +355,21 @@ function seenNow(s: Session): Seen {
   const m = s.match, walls = m.useWalls ? m.walls : [], now = performance.now(), p = me();
   const spot = (q: Player) => m.spots[q.id], here = (q: Player): Vec => [spot(q)[0], spot(q)[1]], others = Object.values(m.players).filter((q) => q.id !== s.me && spot(q) && !q.dead);
   return {
-    walls, land: m.indoor ? null : land, theme: m.theme, reach: Math.max(reachOf(walls, m.area), m.ring?.from.r ?? 0), crates: hasLoot(m) ? m.crates : [], ring: m.ring, zone: m.goal === 'zone' ? m.radius : null, now: s.now(),
+    walls, land: m.indoor ? null : land, theme: m.theme, reach: maker.on ? maker.reach() : Math.max(playReach(m), m.ring?.from.r ?? 0), ...(m.sized && !m.ring ? { edge: m.area } : {}), ...(maker.on ? { make: maker.seen() } : {}), crates: hasLoot(m) ? m.crates : [], ring: m.ring, zone: m.goal === 'zone' ? m.radius : null, now: s.now(),
     you: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], yaw: motion.yaw,
     mates: p && m.mode === 'teams' ? others.filter((q) => q.team === p.team).map((q) => ({ at: here(q), name: q.name })) : [],
     foes: [...foes.filter((f) => now - f.seen < 3000).map((f) => ({ at: f.at, age: now - f.seen })), ...(p && powered(p, 'radar', s.now()) ? others.filter((q) => areEnemies(p, q) && !q.outUntil).map((q) => ({ at: here(q), age: 0 })) : [])],
   };
 }
-function openMap(on: boolean) { mapOpen = on; $('map').hidden = !on; if (on) { openShop(false); openBag(false); look(0); } if (on && session) drawMap(session); }
+const maker = createMaker({
+  match: () => session?.match ?? null, direct: (f) => session?.direct(f), canvas: $<HTMLCanvasElement>('bigmap'), panel: $('makepanel'), land: () => land, you: () => [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]],
+  canLoad: () => !!motion.gps && !!me()?.placed, redraw: () => { if (session && mapOpen) full($<HTMLCanvasElement>('bigmap'), seenNow(session)); }, toast, buzz, put, esc,
+});
+/** Opens the map for changing it. Host only, before the match. */
+function makeMap() { const s = session; if (!s?.host || s.match.phase !== 'lobby') return; openSetup(null); $('map').classList.add('making'); openMap(true); maker.open(true); }
+function openMap(on: boolean) { if (!on && maker.on) { maker.open(false); if (session) refresh(); } $('map').classList.toggle('making', on && $('map').classList.contains('making')); mapOpen = on; $('map').hidden = !on; if (on) { openShop(false); openBag(false); look(0); } if (on && session) drawMap(session); }
 function drawMap(s: Session) {
+  if (maker.on) { maker.draw(); return; }
   const m = s.match, v = seenNow(s); full($<HTMLCanvasElement>('bigmap'), v);
   put($('mapfoot'), `${s.host && m.phase === 'lobby' ? `<div class="pick" role="group" aria-label="Look of the map">${Object.entries(THEMES).map(([id, t]) => `<button data-act="theme:${id}" aria-pressed="${id === m.theme}">${t.name}</button>`).join('')}</div>` : ''}<p>${v.land ? 'Map data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>' : m.walls.length ? 'Your rooms, from the walls you marked' : 'Mark your walls or load the place to see more here'}</p>`);
 }
@@ -408,6 +418,12 @@ function drawRing(s: Session) {
   put(box.children[0] as HTMLElement, hurts ? 'Get inside the circle' : now < g.moveAt ? `Circle closes in ${wait} s` : now < g.endAt ? `Closing, ${wait} s` : 'Final circle');
   put(box.children[1] as HTMLElement, safe ? 'You are in the next one' : `<svg viewBox="0 0 24 24" style="transform:rotate(${turn}deg)"><path d="M12 2 20 21 12 16 4 21Z"/></svg>${Math.max(1, Math.round(len(to) - g.to.r))} m`);
   (box.children[2] as HTMLElement).style.transform = 'scaleX(0)'; $('hurt').classList.toggle('bleeding', hurts || (me()?.bleed ?? 0) > 0);
+}
+let strayed = 0;
+/** Tells you when you walk out of a play area the host sized. Rough phones get more slack. */
+function stray(s: Session) {
+  const m = s.match, at = m.spots[s.me], now = performance.now(); if (!m.sized || m.ring || m.still || !at || me()?.dead || now - strayed < 5000) return;
+  if (len([at[0], at[1]]) > m.area + (at[2] < 1 ? 0.6 : 4)) { strayed = now; notice('You left the play area. Turn back', 2600); sound.dangerBeep(); buzz([60, 40, 60]); }
 }
 function drawNav(s: Session, p: Player) {
   const on = p.placed || s.match.still; $('minimap').hidden = $('compass').hidden = !on; if (!on) return;
@@ -781,7 +797,7 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'dressed' && e.id === mine) { wounds.wipe(); sound.chime(true); notice('Bleeding stopped'); }
   else if (e.t === 'made' && e.id === mine) { sound.chime(true); buzz(30); notice('Molotov ready. It is in your bag'); }
   else if (e.t === 'found' && e.id === mine) { sound.switchSound(); notice(`You found ${e.rounds} loose rounds`); }
-  else if (e.t === 'land') { land = e.land; ground.blocks = land ? land.homes.map((h) => h.p) : []; if (mapOpen && session) drawMap(session); }
+  else if (e.t === 'land') { land = e.land; ground.blocks = land ? land.homes.map((h) => h.p) : []; if (session?.host && !practice) ground.ok = land ? (p) => !!session?.match.indoor || !land || !danger(land, p) : undefined; if (mapOpen && session) drawMap(session); }
   else if (e.t === 'opened') { const at: Vec = [e.at[0] + zoneSpot[0] - motion.pos[0], e.at[1] + zoneSpot[1] - motion.pos[1]]; sound.crateSound(len(at)); if (e.id === mine) { look(e.crate); buzz([15, 40, 30]); } else feed(`${nameOf(e.id)} opened a crate`); }
   else if (e.t === 'took') { const [name] = itemName(e.item); if (e.id === mine) { sound.chime(true); buzz(20); notice(`Took ${name}`); } else feed(`${nameOf(e.id)} took ${name}`); }
   else if (e.t === 'drop') { sound.planeSound(); notice('Supplies are coming down. Check your map', 3200); buzz([30, 60, 30]); }
@@ -815,8 +831,8 @@ function lobby(s: Session) {
     ${s.host ? `<div class="code"><img alt="Scan to join" src="${qr}"><div>Others scan this, or type<strong>${s.code}</strong></div></div>` : ''}
     <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}${spot ? (p.placed ? ', lined up' : ', not lined up') : ''}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
     <p class="note">Scanning teaches the game who is who by clothing. With three or more players, wear clearly different colours.</p>
-    <h3>The room</h3>${m.walls.length ? plan(m.walls) : ''}<p>${s.host ? (m.walls.length ? `${m.walls.length} walls marked. Grenades bounce off them, and they stop blasts.` : zone ? 'Mark where the zone is. You can also mark the walls, so grenades bounce off them.' : 'Mark your walls and grenades bounce off them and blasts stop at them. Takes a minute or two.') : spot || m.players.p1?.placed ? (my?.placed ? 'Your phone is lined up with the host’s.' : 'Stand where the host stood and line up your phone, so everyone’s walls are in the same place.') : 'The host can mark the walls here.'}</p>${s.host ? `<button class="${m.walls.length ? 'quiet' : ''}" style="margin-top:10px" data-act="setup:${my?.placed ? (m.walls.length ? 'people' : 'walls') : 'spot'}">${m.walls.length ? 'Change the room' : 'Set up the room'}</button>${m.walls.length ? '<button class="quiet" style="margin:10px 0 0 10px" data-act="wall:clear">Play without walls</button>' : ''}` : m.players.p1?.placed ? `<button class="${my?.placed ? 'quiet' : 'big'}" style="margin-top:10px" data-act="setup:spot">${my?.placed ? 'Line up again' : 'Line up my phone'}</button>` : ''}
-    <h3>Map</h3><p>${THEMES[m.theme]?.name ?? 'Whiteout'}. ${THEMES[m.theme]?.blurb ?? ''}${land ? `, over the real streets and houses around you` : ''}.${hasLoot(m) ? ' Crates with weapons, ammo and gear are scattered around.' : ''}</p>
+    <h3>The room</h3>${m.walls.length ? plan(m.walls) : ''}<p>${s.host ? (m.walls.length ? `${m.walls.length} wall${m.walls.length > 1 ? "s" : ""} marked. Grenades bounce off them, and they stop blasts.` : zone ? 'Mark where the zone is. You can also mark the walls, so grenades bounce off them.' : 'Mark your walls and grenades bounce off them and blasts stop at them. Takes a minute or two.') : spot || m.players.p1?.placed ? (my?.placed ? 'Your phone is lined up with the host’s.' : 'Stand where the host stood and line up your phone, so everyone’s walls are in the same place.') : 'The host can mark the walls here.'}</p>${s.host ? `<button class="${m.walls.length ? 'quiet' : ''}" style="margin-top:10px" data-act="setup:${my?.placed ? (m.walls.length ? 'people' : 'walls') : 'spot'}">${m.walls.length ? 'Change the room' : 'Set up the room'}</button>${m.walls.length ? '<button class="quiet" style="margin:10px 0 0 10px" data-act="wall:clear">Play without walls</button>' : ''}` : m.players.p1?.placed ? `<button class="${my?.placed ? 'quiet' : 'big'}" style="margin-top:10px" data-act="setup:spot">${my?.placed ? 'Line up again' : 'Line up my phone'}</button>` : ''}
+    <h3>Map</h3><p>${THEMES[m.theme]?.name ?? 'Whiteout'}. ${THEMES[m.theme]?.blurb ?? ''}${land ? `, over the real streets and houses around you` : ''}.${hasLoot(m) ? s.host && ground.plan.length ? ` Your map has ${ground.plan.length} crates and drops, up to ${ft(m.area)} ft from the spot. Only you know where until the match starts.` : ' Crates with weapons, ammo and gear are scattered around.' : ''}</p>${s.host ? `<button style="margin-top:10px" data-act="make">${ground.plan.length ? 'Change my map' : 'Make a map'}</button>` : ''}
     ${s.host ? `<div class="row" style="margin-top:10px">${Object.entries(THEMES).map(([id, t]) => option(t.name, `theme:${id}`, m.theme === id)).join('')}</div>${m.walls.length ? '' : `<div class="row" style="margin-top:10px">${AREAS.map((a) => option(a.name, `area:${a.r}`, m.area === a.r)).join('')}</div>`}${last ? '' : `<div class="row" style="margin-top:10px">${option('Crates', 'loot:1', m.loot)}${option('No crates', 'loot:0', !m.loot)}</div>`}${m.indoor ? '' : motion.gps && my?.placed ? `<button class="quiet" style="margin-top:10px" data-act="place3d">${land ? 'Load the place again' : 'Load the real streets and houses'}</button><p class="note" style="margin-top:8px">Sends your location, rounded to about 10 m, to OpenStreetMap.</p>` : '<p class="note" style="margin-top:8px">Outdoors, turn on location and line up your phone, and you can load the real streets and houses.</p>'}` : ''}
     <button class="quiet" style="margin-top:10px" data-act="map">See the map</button>
     <h3>Rules</h3><p>${last ? 'One life and no shop. Everything comes from crates, and a circle closes in. ' : ''}${zone ? `First to hold the zone for ${zoneTarget(m)} seconds wins. ` : ''}${teams ? 'At zero health you go down, and a teammate can get you up. ' : ''}${last ? '' : `You can come back ${livesOf(m)} times. After that you are out for good. `}Wounds bleed until you bandage them, and lost health stays lost. Better aim pays more points.</p>${m.real || s.host ? `<p class="note" style="margin-top:8px">${m.real ? `This match is realistic. ${REAL.replace('Realistic: n', 'N')}` : REAL}.</p>` : ''}
@@ -946,17 +962,21 @@ document.addEventListener('click', (e) => {
   if (a === 'radius') s.direct((m) => { m.radius = Number(arg); });
   if (a === 'place') placeZone();
   if (a === 'fresh') placeZone(true);
+  if (a === 'setup' && mapOpen) openMap(false);
   if (a === 'setup') openSetup((arg || null) as Step | null);
-  if (a === 'indoor') s.direct((m) => { m.indoor = arg === '1'; });
+  if (a === 'indoor') { s.direct((m) => { m.indoor = arg === '1'; }); maker.draw(); }
   if (a === 'low') { lowCover = arg === '1'; drawSetup(s); }
   if (a === 'tall') { set('tall', String(Math.max(40, Math.min(82, settings.tall + Number(arg))))); applySettings(); drawSetup(s); }
   if (a === 'testthrow') testThrow();
   if (a === 'wall') { sentWhere = 0; tellWhere(performance.now()); buzz(40); const at = arg === 'corner' ? pointedAt() : null; if (arg !== 'corner' || at) s.send({ t: 'wall', do: arg as 'corner', ...(at ? { at, low: lowCover } : {}) }); }
   if (a === 'auto') findWalls(arg);
   if (a === 'map') openMap(!mapOpen);
+  if (a === 'make') makeMap();
+  if (s.host && s.match.phase === 'lobby') maker.click(a, arg, b);
+  if (a === 'put' && s.host && s.match.phase === 'lobby') { const at = arg === 'aim' ? pointedAt() : ([motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]] as Vec); if (at) maker.add(at, maker.kind); drawSetup(s); }
   if (a === 'theme') { s.direct((m) => { m.theme = THEMES[arg] ? arg : 'frost'; }); if (mapOpen) drawMap(s); }
   if (a === 'loot') s.direct((m) => { m.loot = arg === '1'; });
-  if (a === 'area') s.direct((m) => { m.area = Number(arg); });
+  if (a === 'area') s.direct((m) => { m.area = Number(arg); m.sized = true; });
   if (a === 'place3d') void loadPlace();
   if (a === 'crate') { const c = s.match.crates.find((x) => x.id === Number(arg)); sentWhere = 0; tellWhere(performance.now()); if (c?.openAt) look(c.id); else s.send({ t: 'open', crate: Number(arg) }); }
   if (a === 'take' && looting) s.send({ t: 'take', crate: looting, item: arg as BuyId });
@@ -993,7 +1013,7 @@ function frame() {
   motion.frame();
   if (s && practice && drones.size) runDrones();
   if (s) { tellWhere(now); const near = view.runGrenades(motion.pos); if (screenName === 'play') warn(near, now); view.runPosts(motion.pos);
-    const m = s.match, live = screenName === 'play' && (me()?.placed || m.still); view.runCrates(live && hasLoot(m) ? m.crates : [], zoneSpot, s.now()); view.runRing(live ? m.ring : null, zoneSpot, now); }
+    const m = s.match, live = screenName === 'play' && (me()?.placed || m.still); view.runCrates(live && hasLoot(m) ? m.crates : screenName === 'setup' && s.host && step === 'items' && me()?.placed ? ground.plan.map((t, i): Crate => ({ id: (t.kind === 'drop' ? 2000 : 1000) + i, at: t.at, drop: t.kind === 'drop', items: [], openAt: 0, by: '', landAt: 0, emptyAt: 0 })) : [], zoneSpot, s.now()); view.runRing(live ? m.ring : null, zoneSpot, now); }
   if (r.on) learn(now);
   if (cooking && inHand) view.showArc(fly(inHand, motion.yaw, launchNow(), roomHere()), inHand);
   if (screenName === 'setup' && s) aimSetup(s);
@@ -1003,7 +1023,7 @@ function frame() {
   if (view.onHome) frost.frame(now);
   const c = view.crouch; camera.video.style.transform = camera.zoom > 1.001 || c > 0.01 ? `translateY(${-c * 7}%) scale(${camera.zoom * (1 + c * 0.16)})` : '';
   if (scan) runScan(now);
-  if (now - slow > 80) { slow = now; if (screenName === 'play' && s) everySoOften(s); else { drawMarks(!!scan); if (screenName === 'setup' && s) drawSetup(s); } }
+  if (now - slow > 80) { slow = now; if (screenName === 'play' && s) everySoOften(s); else { drawMarks(!!scan); if (screenName === 'setup' && s) drawSetup(s); if (mapOpen && s) { if (maker.on) full($<HTMLCanvasElement>('bigmap'), seenNow(s)); else if (screenName === 'lobby') drawMap(s); } } }
 }
 let beatAt = 0, winded = 0;
 let was: { pos: [number, number]; at: number } = { pos: [0, 0], at: 0 }, speed = 0;
@@ -1023,7 +1043,7 @@ function everySoOften(s: Session) {
   const faint = !p.outUntil && p.health <= 30; document.body.classList.toggle('faint', faint);
   if (faint && performance.now() > beatAt) { beatAt = performance.now() + 560 + p.health * 14; sound.heartbeat(); }
   $('tense').style.opacity = String(Math.min(0.75, view.rattled * 0.6));
-  crouch(); steadiness(p, performance.now()); hud(s); drawGoal(s, p); drawLoot(s, p); drawNav(s, p); view.setAir(settings.weather ? s.match.theme : null); document.body.style.setProperty('--wash', settings.weather ? themeOf(s.match.theme).wash : 'transparent'); drawRevive(s, p); drawFilm(s, p);
+  crouch(); steadiness(p, performance.now()); hud(s); drawGoal(s, p); drawLoot(s, p); drawNav(s, p); stray(s); view.setAir(settings.weather ? s.match.theme : null); document.body.style.setProperty('--wash', settings.weather ? themeOf(s.match.theme).wash : 'transparent'); drawRevive(s, p); drawFilm(s, p);
   const left = Math.max(0, Math.ceil((s.match.endsAt - s.now()) / 1000));
   $('clock').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   const out = p.outUntil > 0; $('out').hidden = !out;
@@ -1075,5 +1095,5 @@ applySettings();
 showcase(0);
 show('home');
 view.run(frame);
-if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, ground, maker, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');

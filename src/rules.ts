@@ -6,6 +6,7 @@ import {
 import { KINDS, THROW, THROWN, type Kind, type Cover, type Vec, type Wall, type Where } from './field';
 import type { Flight } from './flight';
 import type { Land } from './land';
+import { contents, type Placed } from './plan';
 import { fill, LOOT, newRing, placeCrate, reachOf, runRing, STAGES, type Crate, type Ring } from './loot';
 
 export interface Ammo { mag: number; reserve: number }
@@ -86,6 +87,7 @@ export interface Match {
   loot: boolean; // crates to open
   crates: Crate[];
   nextCrate: number; nextDrop: number; crateNo: number;
+  sized: boolean; // the host chose how far the play area goes, whatever the walls say
   area: number; // metres from the marked spot, when there are no walls
   ring: Ring | null;
   theme: string; // how the map and the air look
@@ -155,7 +157,7 @@ export type GameEvent =
   | { t: 'start' }
   | { t: 'over' };
 
-export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', loot: false, crates: [], nextCrate: 0, nextDrop: 0, crateNo: 0, area: 14, ring: null, theme: 'frost', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
+export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', loot: false, crates: [], nextCrate: 0, nextDrop: 0, crateNo: 0, area: 14, sized: false, ring: null, theme: 'frost', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
 
 const starterGuns = (): Player['guns'] => ({ pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } });
 
@@ -200,38 +202,47 @@ export function start(m: Match, now: number): GameEvent[] {
   m.now = now;
   m.endsAt = now + m.minutes * 60000;
   m.zone = freshZone(now);
-  const r = reachOf(m.useWalls ? m.walls : [], m.area);
+  const r = playReach(m);
   m.crates = []; m.crateNo = 0; m.nextCrate = now + LOOT.aroundMs; m.nextDrop = now + LOOT.dropMs * 0.6;
   m.ring = m.goal === 'last' ? newRing(r, now, m.minutes * 60000) : null;
   for (const id of Object.keys(m.players)) {
     if (!m.players[id].online) { delete m.players[id]; continue; }
     Object.assign(m.players[id], freshStats(), { safeUntil: now + RULES.spawnShieldMs });
   }
-  if (hasLoot(m)) for (let n = Object.keys(m.players).length + (r > 10 ? 4 : 1); n > 0; n--) addCrate(m, now, false);
+  const mine = ground.plan.filter((t) => t.kind !== 'drop' && Math.hypot(...t.at) <= r);
+  if (hasLoot(m) && mine.length) for (const t of mine) addCrate(m, now, false, t);
+  else if (hasLoot(m)) for (let n = Object.keys(m.players).length + (r > 10 ? 4 : 1); n > 0; n--) addCrate(m, now, false);
   return [{ t: 'start' }];
 }
 /** Main can say where a crate may stand: practice checks the real room, and matches keep them out of buildings. */
-export const ground: { ok?: (p: Vec) => boolean; blocks: Vec[][] } = { blocks: [] };
-export function addCrate(m: Match, now: number, drop: boolean): Crate | null {
-  const walls = m.useWalls ? m.walls : [], full = reachOf(walls, m.area), g = m.ring;
-  const at = placeCrate({ walls, r: g ? Math.min(full, g.to.r) : full, at: g && g.stage > 0 ? g.to.at : undefined, taken: m.crates.map((c) => c.at), blocks: ground.blocks, ok: ground.ok });
+export const ground: { ok?: (p: Vec) => boolean; blocks: Vec[][]; plan: Placed[] } = { blocks: [], plan: [] }; // plan: the map the host made. Only the host's phone has it
+export const playReach = (m: Match) => (m.sized ? m.area : reachOf(m.useWalls ? m.walls : [], m.area));
+/** A free place on the host's map. Null when they are all in use or outside the circle, undefined when the map has none of this sort. */
+function planned(m: Match, drop: boolean): Placed | null | undefined {
+  const all = ground.plan.filter((t) => (t.kind === 'drop') === drop); if (!all.length) return undefined;
+  const far = (a: Vec, b: Vec) => Math.hypot(a[0] - b[0], a[1] - b[1]), free = all.filter((t) => far(t.at, [0, 0]) <= playReach(m) && (!m.ring || far(t.at, m.ring.at) <= m.ring.r) && m.crates.every((c) => far(c.at, t.at) > 0.4));
+  return free[Math.floor(Math.random() * free.length)] ?? null;
+}
+export function addCrate(m: Match, now: number, drop: boolean, set?: Placed): Crate | null {
+  const walls = m.useWalls ? m.walls : [], full = playReach(m), g = m.ring, mine = set ?? planned(m, drop);
+  const at = mine !== undefined ? mine && ([...mine.at] as Vec) : placeCrate({ walls, r: g ? Math.min(full, g.to.r) : full, at: g && g.stage > 0 ? g.to.at : undefined, taken: m.crates.map((c) => c.at), blocks: m.indoor ? [] : ground.blocks, ok: ground.ok });
   if (!at) return null;
-  const c: Crate = { id: ++m.crateNo, at, drop, items: fill(drop), openAt: 0, by: '', landAt: drop ? now + LOOT.fallMs : 0, emptyAt: 0 };
+  const c: Crate = { id: ++m.crateNo, at, drop, items: mine ? contents(mine.kind) : fill(drop), openAt: 0, by: '', landAt: drop ? now + LOOT.fallMs : 0, emptyAt: 0 };
   m.crates.push(c); return c;
 }
 function runLoot(m: Match, now: number, out: GameEvent[]) {
   m.crates = m.crates.filter((c) => !c.emptyAt || now - c.emptyAt < LOOT.clearMs);
-  const full = m.crates.filter((c) => !c.emptyAt).length, want = Object.values(m.players).filter((p) => !p.dead).length + 2;
+  const full = m.crates.filter((c) => !c.emptyAt).length, want = Math.max(Object.values(m.players).filter((p) => !p.dead).length + 2, ground.plan.filter((t) => t.kind !== 'drop').length);
   if (now >= m.nextCrate) { m.nextCrate = now + LOOT.aroundMs; if (full < want) addCrate(m, now, false); }
   if (now >= m.nextDrop) { m.nextDrop = now + LOOT.dropMs; const c = full < 14 && addCrate(m, now, true); if (c) out.push({ t: 'drop', crate: c.id, at: c.at }); }
 }
 /** Rough tracking gets the benefit of the doubt. */
 export const outsideRing = (m: Match, id: string) => { const s = m.spots[id], g = m.ring; return !!s && !!g && Math.hypot(s[0] - g.at[0], s[1] - g.at[1]) > g.r + (s[2] < 1 ? 0.15 : 2.5); };
 function runCircle(m: Match, now: number, out: GameEvent[]) {
-  const was = m.ring!, walls = m.useWalls ? m.walls : [], moving = now >= was.moveAt;
+  const was = m.ring!, moving = now >= was.moveAt;
   if (moving && m.now < was.moveAt) out.push({ t: 'ring', stage: was.stage, what: 'moving' });
   if (now >= was.moveAt - 10000 && m.now < was.moveAt - 10000) out.push({ t: 'ring', stage: was.stage, what: 'soon' });
-  m.ring = runRing(was, now, m.minutes * 60000, reachOf(walls, m.area) * 1.12 + 0.4);
+  m.ring = runRing(was, now, m.minutes * 60000, playReach(m) * 1.12 + 0.4);
   for (const p of Object.values(m.players)) {
     if (p.outUntil || p.dead || !p.online || p.safeUntil > now || !outsideRing(m, p.id)) { p.ringAt = 0; continue; }
     if (p.ringAt) p.health -= (STAGES[m.ring.stage].hurt * Math.min(500, now - p.ringAt)) / 1000;

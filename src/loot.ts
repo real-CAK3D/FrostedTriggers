@@ -27,8 +27,8 @@ export function fill(drop: boolean, rnd = Math.random): BuyId[] {
   return out;
 }
 
-const inside = (p: Vec, shape: Vec[]) => { let on = false; for (let i = 0, j = shape.length - 1; i < shape.length; j = i++) { const a = shape[i], b = shape[j]; if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) on = !on; } return on; };
-const near = ([a, b]: Wall, p: Vec) => { const d: Vec = [b[0] - a[0], b[1] - a[1]], k = Math.max(0, Math.min(1, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] ** 2 + d[1] ** 2 || 1))); return len([p[0] - a[0] - d[0] * k, p[1] - a[1] - d[1] * k]); };
+export const inside = (p: Vec, shape: Vec[]) => { let on = false; for (let i = 0, j = shape.length - 1; i < shape.length; j = i++) { const a = shape[i], b = shape[j]; if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) on = !on; } return on; };
+export const near = ([a, b]: Wall, p: Vec) => { const d: Vec = [b[0] - a[0], b[1] - a[1]], k = Math.max(0, Math.min(1, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] ** 2 + d[1] ** 2 || 1))); return len([p[0] - a[0] - d[0] * k, p[1] - a[1] - d[1] * k]); };
 const STEP = 0.4;
 /** Everywhere you can walk to from the marked spot without going through a wall. */
 export function floorOf(walls: Wall[], r: number): Vec[] {
