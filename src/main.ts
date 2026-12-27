@@ -14,7 +14,7 @@ import { ARMOR, BANDAGE, DUCK, FAIR, LEVELS, REVIVE, MAKE_MS, PACKS, PART_ORDER,
 import { act, areEnemies, burden, cantBuy, carryLimit, heldBy, helperOf, join, levelOf, loadOf, mayWatch, needsSpot, onBelt, powered, priceOf, ranking, setMode, sideOf as teamOf, start, teamScores, zoneTarget, type BuyId, type GameEvent, type Pellet, type Player, weightOf } from './rules';
 import { identify, LOOK_SIZE, metresAway, shapeOf, zoneAt } from './aim';
 import { along, from as shifted, len, THROW, THROWN, type Kind, type Vec } from './field';
-import { CEILING, fly, launchFor, LOW } from './flight';
+import { CEILING, fly, LOW } from './flight';
 import { plan, setupBody, setupHead, wallsLive, type Here, type Step } from './setup';
 import { Camera } from './camera';
 import { hostSession, joinSession, type Handlers, type Session } from './net';
@@ -167,7 +167,7 @@ addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer =
 addEventListener('appinstalled', () => { installer = null; $('install').hidden = true; });
 
 // ---- Practice: drones play by the same rules as people ---------------------------------------
-interface Drone { yaw: number; pitch: number; metres: number; phase: number; speed: number; shootAt: number; throwAt: number }
+interface Drone { yaw: number; pitch: number; metres: number; phase: number; speed: number; shootAt: number }
 const drones = new Map<string, Drone>();
 function startPractice() {
   drones.clear(); view.clearDrones();
@@ -179,7 +179,7 @@ function startPractice() {
       const id = `drone${i}`;
       join(m, id, `Drone ${i + 1}`);
       m.players[id].team = 2;
-      drones.set(id, { yaw: base + (i - 1.5) * 0.55, pitch: 0.05 + i * 0.07, metres: 4 + i * 2, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + 6000 + i * 1500, throwAt: now + 11000 + i * 9000 });
+      drones.set(id, { yaw: base + (i - 1.5) * 0.55, pitch: 0.05 + i * 0.07, metres: 4 + i * 2, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + 6000 + i * 1500 });
       view.addDrone(id, i % 2 ? 'fighter' : 'walker');
     }
     return start(m, now);
@@ -199,11 +199,6 @@ function runDrones() {
     v.obj.visible = !p?.outUntil;
     s.field?.report(id, { t: 'where', run: 0, walked: 0, home: null, pos: [v.pos.x + motion.pos[0], -v.pos.z + motion.pos[1]], acc: 1, sees: [] }, now);
     s.field?.sight(s.me, id, Math.atan2(-v.pos.x, -v.pos.z), Math.hypot(v.pos.x, v.pos.z), now);
-    if (s.match.phase === 'live' && p && !p.outUntil && now > d.throwAt && !shopOpen && !page && !me()?.outUntil) {
-      d.throwAt = now + 26000 + Math.random() * 12000;
-      s.match.players[id].throws.frag = 1;
-      s.as?.(id, { t: 'throw', kind: 'frag', yaw: Math.atan2(v.pos.x, v.pos.z), launch: launchFor(Math.hypot(v.pos.x, v.pos.z) - 1) });
-    }
     if (s.match.phase !== 'live' || !p || p.outUntil || now < d.shootAt) continue;
     d.shootAt = now + (4000 + Math.random() * 3500) * DRONES[settings.drones].wait;
     if (shopOpen || page || me()?.outUntil) continue;
@@ -602,7 +597,7 @@ function onEvent(e: GameEvent) {
     else if (e.out) feed(e.from === e.to ? `${nameOf(e.to)} got caught in ${e.to === mine ? 'your' : 'their'} own ${e.weapon === 'fire' ? 'fire' : 'grenade'}` : `${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}${e.weapon === 'frag' ? ' with a grenade' : e.weapon === 'fire' ? ' with fire' : ''}`);
   } else if (e.t === 'shot') { if (e.from !== mine) { const at = e.rel?.[mine]; sound.gunshot(e.weapon, true, at ? len(at) : 25, at ? sideOf(at) : 0); incoming(e); } }
   else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.path, motion.pos); if (e.from !== mine) sound.pinSound(0.25); }
-  else if (e.t === 'flashed') { if (e.to === mine) blinded(e.power); else { if (e.from === mine) feed(`You blinded ${nameOf(e.to)}`); const d = drones.get(e.to); if (d && practice) d.shootAt = d.throwAt = Math.max(d.shootAt, session!.now() + 5000 * e.power); } }
+  else if (e.t === 'flashed') { if (e.to === mine) blinded(e.power); else { if (e.from === mine) feed(`You blinded ${nameOf(e.to)}`); const d = drones.get(e.to); if (d && practice) d.shootAt = Math.max(d.shootAt, session!.now() + 5000 * e.power); } }
   else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n), side = flashAt ? sideOf(flashAt) : 0; if (e.kind === 'flash') sound.flashSound(d ?? 40, 0, side); else if (e.kind === 'fire') sound.fireSound(d ?? 40, side); else { sound.explosion(d ?? 40, side); if (d !== null && d < 12 && !me()?.outUntil) { const power = (1 - d / 12) * (isLow() ? 0.5 : 1); sound.deafen(power); view.rattled = Math.min(1.2, view.rattled + power); if (isLow()) view.shake *= 0.5; } } if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
   else if (e.t === 'bought' && e.id === mine) { sound.chime(true); buzz(20); }
   else if (e.t === 'refused' && e.id === mine) { sound.chime(false); toast(e.why); }

@@ -123,7 +123,8 @@ export class Effects {
     if (this.wrecks.length > 5) this.scrap(this.wrecks.shift()!);
     const shade = this.shadow(); obj.position.copy(at); this.site.add(obj, shade);
     this.wrecks.push({ obj, b: { p: obj.position, v, q: obj.quaternion, w: new THREE.Vector3(rnd(-5, 5), rnd(-6, 6), rnd(-5, 5)), size: 0.16, life: 9, full: 9 }, age: 0, next: 0, down: false, shade });
-    this.flare(at, 46, 7); this.spray(at, 14, 4, [0.008, 0.03]); this.shine(at, 26); this.flip('boom', at.clone().setY(at.y - 0.5), 1.7, { fps: 40, life: 1.6 });
+    this.flare(at, 46, 7); this.spray(at, 14, 4, [0.008, 0.03]); this.shine(at, 9); // sparks and smoke, no fireball: drones carry no explosives
+    for (let i = 0; i < 5; i++) this.puff(at, 0.3, rnd(0.7, 1.3), 0.7, new THREE.Vector3(rnd(-0.6, 0.6), rnd(0.1, 0.8), rnd(-0.6, 0.6)), 0x3a3734, 0.45);
   }
   private scrap(w: Wreck) { w.obj.removeFromParent(); w.shade.removeFromParent(); w.shade.material.dispose(); }
   shadow() { const m = new THREE.Mesh(this.plane, new THREE.MeshBasicMaterial({ map: this.art.blob, transparent: true, depthWrite: false })); m.rotation.x = -Math.PI / 2; m.renderOrder = -1; return m; }
