@@ -105,32 +105,22 @@ export function buildDrone(): THREE.Group {
 }
 export const caseMaterial = M.brass;
 
-const glassy = new THREE.MeshPhysicalMaterial({ color: 0x2f5a2a, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.72, clearcoat: 1 }), rag = new THREE.MeshStandardMaterial({ color: 0xb9ab8c, roughness: 1 }), paint = new THREE.MeshStandardMaterial({ color: 0x74808a, roughness: 0.45, metalness: 0.6 });
-const turned = (pts: [number, number][], m: THREE.Material) => new THREE.Mesh(new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), 32), m);
-export function buildThrown(kind: Kind): THREE.Group {
-  if (kind === 'frag') return buildFrag();
-  const g = new THREE.Group();
-  if (kind === 'fire') {
-    g.add(turned([[0, -0.11], [0.034, -0.11], [0.037, -0.1], [0.037, 0.02], [0.03, 0.05], [0.015, 0.075], [0.0135, 0.125], [0.016, 0.128], [0.016, 0.136], [0.012, 0.136]], glassy));
-    const cloth = turned([[0, 0.12], [0.011, 0.12], [0.014, 0.145], [0.02, 0.165], [0.012, 0.19], [0, 0.185]], rag); g.add(cloth);
-    g.scale.setScalar(1.7);
-  } else {
-    g.add(turned([[0, -0.066], [0.022, -0.066], [0.024, -0.062], [0.024, -0.052], [0.02, -0.049], [0.02, 0.049], [0.024, 0.052], [0.024, 0.062], [0.022, 0.066], [0.011, 0.066], [0.011, 0.084], [0, 0.084]], paint));
-    for (let row = 0; row < 4; row++) for (let i = 0; i < 6; i++) { const h = new THREE.Mesh(new THREE.CylinderGeometry(0.0042, 0.0042, 0.002, 14), M.black); const a = ((i + (row % 2) / 2) / 6) * Math.PI * 2; h.position.set(Math.cos(a) * 0.0198, -0.034 + row * 0.022, Math.sin(a) * 0.0198); h.rotation.set(0, -a, Math.PI / 2, 'YXZ'); g.add(h); }
-    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.1, 0.003), M.steel); lever.position.set(0, 0.035, 0.027); lever.rotation.x = -0.05;
-    const pinRing = new THREE.Mesh(new THREE.TorusGeometry(0.012, 0.0017, 8, 26), M.bright); pinRing.position.set(-0.024, 0.077, 0); g.add(lever, pinRing);
-    g.scale.setScalar(2.1);
+// Grenades are real modelled files too, prepared by tools/prepare-grenades.py. Drawn larger than life, so they can be seen in time.
+const SIZE: Record<Kind, number> = { frag: 2.4, flash: 2.1, fire: 1.7 };
+const thrown = new Map<Kind, Promise<THREE.Object3D>>();
+export function loadThrown(kind: Kind): Promise<THREE.Object3D> {
+  let p = thrown.get(kind);
+  if (!p) {
+    p = loader.loadAsync(`./guns/${kind}.glb?v=1`).then(({ scene }) => { scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (m) m.envMapIntensity = 1.4; }); return scene; });
+    p.catch(() => thrown.delete(kind));
+    thrown.set(kind, p);
   }
-  return g;
+  return p;
 }
-function buildFrag(): THREE.Group {
-  const g = new THREE.Group(), body = new THREE.Mesh(new THREE.SphereGeometry(0.034, 28, 20), M.olive);
-  body.scale.y = 1.15;
-  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.016, 0.022, 18), M.steel); top.position.y = 0.045;
-  const lever = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.062, 0.004), M.steel); lever.position.set(0, 0.028, 0.036); lever.rotation.x = -0.28;
-  const pinRing = new THREE.Mesh(new THREE.TorusGeometry(0.011, 0.0018, 8, 24), M.bright); pinRing.position.set(-0.024, 0.05, 0);
-  const band = new THREE.Mesh(new THREE.TorusGeometry(0.0335, 0.002, 8, 40), M.brass); band.rotation.x = Math.PI / 2; band.position.y = 0.014;
-  g.add(body, top, lever, pinRing, band);
-  g.scale.setScalar(2.4); // larger than life, so it can be seen in time
+/** Starts as a plain shape if the model is still on its way. */
+export function buildThrown(kind: Kind): THREE.Group {
+  const g = new THREE.Group(), plain = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, kind === 'frag' ? 0.02 : 0.08, 8, 20), kind === 'flash' ? M.steel : M.olive);
+  g.add(plain); g.scale.setScalar(SIZE[kind]);
+  loadThrown(kind).then((s) => { g.remove(plain); g.add(s.clone()); }, () => {});
   return g;
 }

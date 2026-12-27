@@ -38,7 +38,7 @@
 <section id="results" class="screen"></section>
 
 <div id="hud">
-  <div id="top"><div id="scoreline"></div><div id="clock"></div><div id="feed" aria-live="polite"></div></div>
+  <div id="top"><div class="stack"><div id="scoreline"></div><div id="standing"></div></div><div id="clock"></div><div id="feed" aria-live="polite"></div></div>
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="marker"><i></i><i></i><i></i><i></i></div>
   <div id="numbers"></div>
@@ -50,6 +50,7 @@
     <div id="powers"></div>
     <div class="bar armor"><i></i><span></span></div>
     <div class="bar health"><i></i><span></span></div>
+    <button id="patch" data-act="patch" hidden></button>
     <div id="throwrow"><button id="frag"><b id="frags"></b></button><button id="nextkind" data-act="nextkind" aria-label="Next grenade type">&#8635;</button></div>
     <button data-act="shop"><b id="points">0</b> Shop</button>
   </div>

@@ -7,9 +7,23 @@ const MODELS: [name: string, title: string, artist: string, page: string][] = [
   ['P12 Pump', 'Remington 870 Police Magnum 12 Gauge Shotgun', '8sianDude', 'https://sketchfab.com/3d-models/remington-870-police-magnum-12-gauge-shotgun-eea11de7e9d24b6683962b8388c319eb'],
   ['L96 Longbow', 'Sniper', 'DJMaesen', 'https://sketchfab.com/3d-models/sniper-cdefd833b4b5407ba32c53c9e7f50cae'],
   ['M60 Bulldog', 'LMG', 'DJMaesen', 'https://sketchfab.com/3d-models/lmg-8c24d7374ea64bdab1c30f49c69d5ed8'],
+  ['Frag grenade', 'M67', 'Firewarden', 'https://sketchfab.com/3d-models/m67-52dc34ff97984927b0322326e3171467'],
+  ['Flashbang', 'Flashbang grenade', 'Nikolay Kudrin', 'https://sketchfab.com/3d-models/flashbang-grenade-2799b0b859c74db6ae8752fdc6bb4c04'],
+  ['Molotov', 'Molotov Cocktail', 'LiliumLetifer', 'https://sketchfab.com/3d-models/molotov-cocktail-e57a0fd669974a3dab7d3919bda9032c'],
+];
+// The recordings are public domain (CC0). Nobody has to be named, but they earned it.
+const fs = 'https://freesound.org/s/';
+const SOUNDS: [what: string, who: string, page: string][] = [
+  ['Gunshots', 'The Free Firearm Sound Library', 'https://opengameart.org/content/the-free-firearm-sound-library'],
+  ['Pistol handling', 'AnthonyChan0', fs + '427505/'], ['Rifle reload', 'serøutōnin--deprivəd', fs + '725397/'], ['Magazine swap', 'serøutōnin--deprivəd', fs + '674742/'],
+  ['Pump action', 'Zott820', fs + '370344/'], ['Bolt action', 'AugustSandberg', fs + '508747/'], ['Shells on tile', 'GryffDavid', fs + '318964/'], ['Shells on concrete', 'GrayJoy', fs + '210102/'],
+  ['Shotgun shells', 'rammbostein', fs + '436070/'], ['Passing bullets', 'GO_s0unds123', fs + '730351/'], ['Grenade pin', 'loganzsound', fs + '876008/'], ['Explosion', 'qubodup', fs + '840508/'],
+  ['Breaking bottle', 'MegaPenguin13', fs + '118198/'], ['Fireball', 'craigsmith', fs + '483288/'], ['Burning', 'florianreichelt', fs + '563766/'],
 ];
 const link = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
 export const credits = () => `<h2>Credits</h2>
-  <p>The weapons were modelled by these artists and shared under ${link(BY, 'CC BY 4.0')}. For this game they were made smaller, split into moving parts, and had brand names removed.</p>
+  <p>The weapons and grenades were modelled by these artists and shared under ${link(BY, 'CC BY 4.0')}. For this game they were made smaller, split into moving parts, and had brand names removed.</p>
   <ul class="list">${MODELS.map(([name, title, artist, page]) => `<li><span>${name}<small>${link(page, title)} by ${artist}</small></span></li>`).join('')}</ul>
+  <p>The sounds are real recordings, shared under ${link('https://creativecommons.org/publicdomain/zero/1.0/', 'CC0')}.</p>
+  <ul class="list">${SOUNDS.map(([what, who, page]) => `<li><span>${what}<small>${link(page, who)}</small></span></li>`).join('')}</ul>
   <div class="actions"><button class="big" data-act="credits">Back</button></div>`;

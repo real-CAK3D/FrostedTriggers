@@ -27,8 +27,23 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 
 Phones only allow the camera on `https://` addresses (or `localhost`), so put `dist/` on any HTTPS host to play.
 
-On a computer: move the mouse to look, click to shoot, right-click to aim, R reload, B shop, Q switch weapon, G throw, F next grenade type, WASD to walk.
+On a computer: move the mouse to look, click to shoot, right-click to aim, R reload, B shop, Q switch weapon, G throw, F next grenade type, WASD to walk, H med pack.
+
+## Rules
+
+- Shots pay by where they land: head 50, chest 25, gut 20, arm or leg 15, hand or foot 10. Each hit in a row pays 10% more, up to 50%. A tag pays 100, a headshot tag 50 on top.
+- Wounds bleed until dressed with a med pack. Lost health only comes back with a new life. Bleeding out counts as a tag for whoever caused it.
+- Three come-backs. The fourth time is final, and the last player or team standing gets a bonus.
+- Score raises your level during the match. Levels unlock weapons and let you carry a little more.
+- Guns, rounds, armor and grenades all weigh something. Over the limit you can't buy; close to it you reload slower and shake more. Packs from the shop raise the limit.
+- Moving and arm or leg wounds spoil your aim. Vests cover the chest and gut only, and heavy rounds get through more.
+
+The numbers are in `src/catalog.ts` and `src/field.ts`.
 
 ## Weapon models
 
-The repo's licence covers the game, not these models. The models are by NanouJune, Rotuma, AnDruXa-SnaJper, 8sianDude and DJMaesen on Sketchfab, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and were changed for this game. Titles and links are in `src/credits.ts` and on the Credits page. To rebuild `public/guns/`, put the originals in `models-original/`, run `tools/convert-pistol.py`, then `tools/prepare-guns.py` in Blender for each weapon.
+The repo's licence covers the game, not these models. The models are by NanouJune, Rotuma, AnDruXa-SnaJper, 8sianDude, DJMaesen, Firewarden, Nikolay Kudrin and LiliumLetifer on Sketchfab, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and were changed for this game. Titles and links are in `src/credits.ts` and on the Credits page. To rebuild `public/guns/`, put the originals in `models-original/`, run `tools/convert-pistol.py`, then `tools/prepare-guns.py` in Blender for each weapon and `tools/prepare-grenades.py` for each grenade.
+
+## Sounds
+
+`public/sounds.mp3` is cut from public domain (CC0) recordings by `tools/prepare-sounds.py`. Each one is linked in `src/credits.ts` and on the Credits page.

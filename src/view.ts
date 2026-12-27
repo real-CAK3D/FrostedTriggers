@@ -1,6 +1,6 @@
 // Everything drawn over the camera picture: the weapon in your hands, flashes, empty cases and practice drones.
 import * as THREE from 'three';
-import { WEAPONS, type WeaponId } from './catalog';
+import { WEAPONS, type WeaponId, type Zone } from './catalog';
 import type { Camera } from './camera';
 import { arc, heightAt, THROW, THROWN, type Kind } from './field';
 import { buildDrone, buildThrown, caseMaterial, loadGun, type Gun } from './guns3d';
@@ -236,16 +236,20 @@ export class View {
     }, delay);
   }
 
+  /** 1 = steady. Moving, wounds and a heavy load all raise it. */
+  unsteady = 1;
+  lowered = false; // both hands busy with a dressing
+  spreadOf(id: WeaponId) { const w = WEAPONS[id]; return (this.aiming ? w.adsSpread : w.spread) * this.unsteady + (this.unsteady - 1) * 0.006; }
   /** Where a shot goes, in radians right and up from the middle of the picture. */
   shotOffsets(id: WeaponId): { x: number; y: number }[] {
-    const w = WEAPONS[id], s = this.aiming ? w.adsSpread : w.spread;
+    const w = WEAPONS[id], s = this.spreadOf(id);
     return Array.from({ length: w.pellets }, () => {
       const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * s;
       return { x: this.kickX + Math.cos(a) * r, y: this.kick + Math.sin(a) * r };
     });
   }
   /** Which drone, if any, a shot at this angle meets. */
-  droneAt(o: { x: number; y: number }): { id: string; zone: 'head' | 'torso'; metres: number; point: THREE.Vector3 } | null {
+  droneAt(o: { x: number; y: number }): { id: string; zone: Zone; metres: number; point: THREE.Vector3 } | null {
     const dir = new THREE.Vector3(Math.tan(o.x), Math.tan(o.y), -1).normalize().applyQuaternion(this.look);
     let best: ReturnType<View['droneAt']> = null;
     for (const [id, d] of this.drones) {
@@ -256,7 +260,7 @@ export class View {
       if (point.distanceTo(d.pos) > 0.46) continue;
       const eye = d.obj.getObjectByName('eye')!.getWorldPosition(new THREE.Vector3());
       const closest = dir.clone().multiplyScalar(eye.dot(dir)).distanceTo(eye);
-      best = { id, zone: closest < 0.14 ? 'head' : 'torso', metres: along, point };
+      best = { id, zone: closest < 0.14 ? 'head' : point.distanceTo(d.pos) > 0.31 ? 'arm' : point.y < d.pos.y - 0.04 ? 'gut' : 'chest', metres: along, point };
     }
     return best;
   }
@@ -417,12 +421,13 @@ export class View {
     const g = this.guns.get(this.held), w = WEAPONS[this.held];
 
     // Aiming, recoil and settling back.
+    const heft = WEAPONS[this.held].kg; // heavy guns come up slower
     const reloading = this.reload.ms > 0 && now - this.reload.from < this.reload.ms;
-    this.aim += ((this.aiming && !reloading ? 1 : 0) - this.aim) * ease(14, dt);
+    this.aim += ((this.aiming && !reloading ? 1 : 0) - this.aim) * ease(16 / (1 + heft * 0.09), dt);
     this.cam.zoom = 1 + (w.zoom - 1) * this.aim;
     this.back *= 1 - ease(13, dt); this.up *= 1 - ease(9, dt);
     this.kick *= 1 - ease(6, dt); this.kickX *= 1 - ease(6, dt);
-    this.raise *= 1 - ease(9, dt);
+    if (this.lowered) this.raise = Math.min(1, this.raise + dt * 5); else this.raise *= 1 - ease(10 / (1 + heft * 0.09), dt);
 
     // The weapon trails slightly behind as you turn, which gives it weight.
     const turned = this.lastLook.clone().invert().multiply(this.look);
@@ -432,7 +437,7 @@ export class View {
 
     // Narrow screens need the weapon closer to the middle or it falls off the edge.
     const side = THREE.MathUtils.clamp(this.handsCam.aspect * 0.75, 0.42, 1);
-    const a = this.aim, t = now / 1000, breath = (1 - a * 0.85) * 0.0022;
+    const a = this.aim, t = now / 1000, breath = (1 - a * 0.85) * 0.0022 * this.unsteady * this.unsteady;
     if (g) {
     this.holder.position.set(
       THREE.MathUtils.lerp(g.fit.hip[0] * side, -(g.fit.sightX ?? 0), a) + Math.sin(t * 0.9) * breath + this.lag.x * 0.12,

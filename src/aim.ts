@@ -7,7 +7,9 @@ export interface Body { pts: Pt[]; look: number[] | null }
 
 // MediaPipe body point numbers.
 const NOSE = 0, L_EAR = 7, R_EAR = 8, L_SH = 11, R_SH = 12, L_HIP = 23, R_HIP = 24;
-const LIMBS: [number, number][] = [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]];
+const LIMBS: [number, number, Zone][] = [[11, 13, 'arm'], [13, 15, 'arm'], [12, 14, 'arm'], [14, 16, 'arm'], [23, 25, 'leg'], [25, 27, 'leg'], [24, 26, 'leg'], [26, 28, 'leg']];
+const ENDS: [number[], Zone][] = [[[15, 17, 19], 'hand'], [[16, 18, 20], 'hand'], [[27, 29, 31], 'foot'], [[28, 30, 32], 'foot']];
+const CHEST = 0.55; // the chest is this much of the way from shoulders to hips
 const SEEN = 0.5;
 
 const mid = (a: Pt, b: Pt) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -58,9 +60,18 @@ export function zoneAt(b: Body, x: number, y: number): Zone | null {
   if (!s) return null;
   const p = { x, y };
   if (dist(p, s.head) <= s.head.r) return 'head';
-  if (inside(p, s.torso)) return 'torso';
-  for (const [i, j] of LIMBS) {
-    if (b.pts[i].v > SEEN && b.pts[j].v > SEEN && toSegment(p, b.pts[i], b.pts[j]) < s.size * 0.17) return 'limb';
+  if (inside(p, s.torso)) {
+    const top = mid(b.pts[L_SH], b.pts[R_SH]), low = mid(b.pts[L_HIP], b.pts[R_HIP]), dx = low.x - top.x, dy = low.y - top.y;
+    return ((x - top.x) * dx + (y - top.y) * dy) / (dx * dx + dy * dy || 1) < CHEST ? 'chest' : 'gut';
+  }
+  for (const [ids, zone] of ENDS) {
+    const seen = ids.map((i) => b.pts[i]).filter((q) => q && q.v > SEEN);
+    if (!seen.length) continue;
+    const c = { x: seen.reduce((n, q) => n + q.x, 0) / seen.length, y: seen.reduce((n, q) => n + q.y, 0) / seen.length };
+    if (dist(p, c) < s.size * 0.2) return zone;
+  }
+  for (const [i, j, zone] of LIMBS) {
+    if (b.pts[i].v > SEEN && b.pts[j].v > SEEN && toSegment(p, b.pts[i], b.pts[j]) < s.size * 0.17) return zone;
   }
   return null;
 }

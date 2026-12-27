@@ -1,5 +1,7 @@
-// All sounds are made on the spot, so there is nothing to download.
+// Guns, reloads, shells, blasts and fire are real recordings, cut and packed by tools/prepare-sounds.py.
+// Hit markers and shop chimes are made on the spot. So is everything else until the recordings have arrived.
 import type { WeaponId } from './catalog';
+import { CLIPS } from './clips';
 
 let ctx: AudioContext | null = null;
 let out: AudioNode;
@@ -7,8 +9,9 @@ let noise: AudioBuffer;
 
 /** Must be called from a tap: phones keep sound off until then. */
 export function unlockAudio() {
-  if (ctx) { void ctx.resume(); return; }
+  if (ctx) { void ctx.resume(); fetchClips(); return; }
   ctx = new AudioContext();
+  fetchClips();
   const squash = ctx.createDynamicsCompressor();
   squash.threshold.value = -14; squash.ratio.value = 6; squash.attack.value = 0.001; squash.release.value = 0.12;
   squash.connect(ctx.destination);
@@ -17,6 +20,48 @@ export function unlockAudio() {
   const d = noise.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
 }
+
+let pack: AudioBuffer | null = null, zero = 0, fetching = false;
+async function fetchClips() {
+  if (pack || fetching) return;
+  fetching = true;
+  try {
+    const r = await fetch('./sounds.mp3?v=2');
+    if (!r.ok) throw new Error(String(r.status));
+    const b = await ctx!.decodeAudioData(await r.arrayBuffer()), d = b.getChannelData(0), end = b.sampleRate * 0.4;
+    // Phones add different amounts of silence at the front, so times are counted from the spike placed there.
+    for (let i = 0, top = 0; i < end; i++) if (Math.abs(d[i]) > top) { top = Math.abs(d[i]); zero = i / b.sampleRate; }
+    pack = b;
+  } catch { /* the made-up sounds stay in use; the next tap tries again */ }
+  fetching = false;
+}
+export const soundsReady = () => !!pack;
+
+interface Play { vol?: number; at?: number; onPeak?: boolean; pan?: number; rate?: number; muffle?: number; handling?: boolean }
+const last: Partial<Record<keyof typeof CLIPS, number>> = {};
+let hands: AudioBufferSourceNode[] = [];
+/** Plays one of the takes, never the same one twice running. False if the recordings aren't here yet. */
+function play(name: keyof typeof CLIPS, o: Play = {}): boolean {
+  if (!ctx || !pack) return false;
+  const takes: readonly (readonly [number, number, number])[] = CLIPS[name];
+  let i = Math.floor(Math.random() * takes.length);
+  if (takes.length > 1 && i === last[name]) i = (i + 1) % takes.length;
+  last[name] = i;
+  const [from, len, peak] = takes[i], rate = o.rate ?? 0.97 + Math.random() * 0.06, s = ctx.createBufferSource(), g = ctx.createGain();
+  let when = ctx.currentTime + (o.at ?? 0) - (o.onPeak ? peak / rate : 0), skip = 0;
+  if (when < ctx.currentTime) { skip = (ctx.currentTime - when) * rate; when = ctx.currentTime; }
+  if (skip >= len) return true;
+  s.buffer = pack; s.playbackRate.value = rate; g.gain.value = o.vol ?? 1;
+  let end: AudioNode = s.connect(g);
+  if (o.muffle) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = o.muffle; end = end.connect(f); }
+  if (o.pan) { const p = ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, o.pan)); end = end.connect(p); }
+  end.connect(out);
+  s.start(when, zero + from + skip, len - skip);
+  if (o.handling) { hands.push(s); s.onended = () => { hands = hands.filter((x) => x !== s); }; }
+  return true;
+}
+/** Putting the weapon away cuts its reload short. */
+export function stopHandling() { for (const s of hands) try { s.stop(); } catch { /* already over */ } hands = []; }
 
 function hiss(at: number, len: number, vol: number, type: BiquadFilterType, from: number, to = from, q = 0.7) {
   const c = ctx!, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
@@ -45,28 +90,54 @@ const SHOTS: Record<WeaponId, { vol: number; crack: number; body: number; tail: 
   sniper: { vol: 1, crack: 8200, body: 80, tail: 1.1 },
   lmg: { vol: 0.85, crack: 5600, body: 110, tail: 0.4 },
 };
-export function gunshot(id: WeaponId, far = false) {
+const LOUD: Record<WeaponId, number> = { pistol: 0.8, smg: 0.62, rifle: 0.85, shotgun: 1, sniper: 1, lmg: 0.85 };
+/** `metres` and `side` (-1 left to 1 right) say where somebody else's shot came from. */
+export function gunshot(id: WeaponId, far = false, metres = 25, side = 0) {
   if (!ctx) return;
+  if (pack) {
+    if (far) { play(`${id}Far`, { vol: LOUD[id] * Math.min(0.75, 9 / (metres + 7)), at: Math.min(0.25, metres / 340), pan: side * 0.85, muffle: Math.max(2200, 15000 - metres * 160) }); return; }
+    play(id, { vol: LOUD[id] });
+    if (id === 'shotgun') play('pump', { at: 0.27, vol: 0.55, handling: true });
+    if (id === 'sniper') { play('boltOpen', { at: 0.42, vol: 0.6, rate: 1.25, handling: true }); play('boltShut', { at: 0.86, vol: 0.6, onPeak: true, handling: true }); }
+    return;
+  }
   const s = SHOTS[id], t = ctx.currentTime, v = s.vol * (far ? 0.22 : 1);
   if (!far) hiss(t, 0.035, v, 'highpass', s.crack * 0.4);
   hiss(t, 0.11, v * 0.9, 'lowpass', far ? 1200 : s.crack, 300);
   tone(t, 0.13, v, s.body * 1.8, s.body * 0.4);
   hiss(t + 0.02, s.tail, v * 0.3, 'lowpass', 1500, 180);
-  if (id === 'shotgun' && !far) { click(0.32, 900); click(0.48, 1300); }
-  if (id === 'sniper' && !far) { click(0.45, 1500); click(0.62, 1000); click(0.85, 1300); }
+}
+let shellAt = 0;
+/** The empty case landing by your feet, `delay` seconds after the shot. */
+export function shellDrop(id: WeaponId, delay: number) {
+  if (!ctx || ctx.currentTime < shellAt) return;
+  shellAt = ctx.currentTime + 0.1; // a machine gun's brass blurs together anyway
+  play(id === 'shotgun' ? 'hull' : 'brass', { at: delay + 0.55 + Math.random() * 0.2, vol: 0.16 + Math.random() * 0.12, pan: 0.3 + Math.random() * 0.4, rate: (id === 'sniper' || id === 'lmg' ? 0.86 : 1) + Math.random() * 0.12 });
 }
 function click(delay: number, pitch: number, vol = 0.35) {
   const t = ctx!.currentTime + delay;
   hiss(t, 0.035, vol, 'bandpass', pitch * 2, pitch, 3);
   tone(t, 0.025, vol * 0.4, pitch, pitch * 0.6, 'square');
 }
-export function reloadSound(ms: number) {
+// When each part of the reload happens, as a share of the whole. Matches the movements in view.ts.
+type Step = [clip: keyof typeof CLIPS, at: number, vol: number];
+const RELOAD: Record<WeaponId, Step[]> = {
+  pistol: [['pistolOut', 0.14, 0.7], ['pistolIn', 0.58, 0.8], ['pistolRack', 0.84, 0.75]],
+  smg: [['smgOut', 0.15, 0.75], ['smgIn', 0.58, 0.85], ['riflePull', 0.77, 0.6], ['rifleGo', 0.88, 0.7]],
+  rifle: [['rifleOut', 0.15, 0.7], ['rifleIn', 0.58, 0.85], ['riflePull', 0.77, 0.7], ['rifleGo', 0.88, 0.8]],
+  shotgun: [['shellIn', 0.19, 0.8], ['shellIn', 0.39, 0.8], ['shellIn', 0.59, 0.8], ['shellIn', 0.78, 0.8], ['pump', 0.92, 0.75]],
+  sniper: [['rifleOut', 0.15, 0.65], ['rifleIn', 0.58, 0.8], ['boltOpen', 0.76, 0.75], ['boltShut', 0.88, 0.75]],
+  lmg: [['coverOpen', 0.13, 0.8], ['smgOut', 0.29, 0.8], ['rifleIn', 0.72, 0.9], ['coverShut', 0.84, 0.9], ['riflePull', 0.91, 0.8], ['rifleGo', 0.97, 0.9]],
+};
+export function reloadSound(id: WeaponId, ms: number) {
   if (!ctx) return;
   const s = ms / 1000;
+  stopHandling();
+  if (pack) { for (const [clip, at, vol] of RELOAD[id]) play(clip, { at: at * s, vol, onPeak: true, handling: true }); return; }
   click(s * 0.12, 1100); click(s * 0.55, 800, 0.45); click(s * 0.8, 1500); click(s * 0.88, 1000, 0.45);
 }
-export const dryFire = () => { if (ctx) click(0, 2200, 0.25); };
-export const switchSound = () => { if (ctx) { click(0, 700, 0.25); click(0.09, 1200, 0.2); } };
+export const dryFire = () => { if (ctx && !play('dry', { vol: 0.5 })) click(0, 2200, 0.25); };
+export const switchSound = () => { stopHandling(); if (ctx) { click(0, 700, 0.25); click(0.09, 1200, 0.2); } };
 export function hitSound(kind: 'hit' | 'head' | 'out' | 'armor') {
   if (!ctx) return;
   const t = ctx.currentTime;
@@ -87,33 +158,39 @@ export function chime(good: boolean) {
   else tone(t, 0.16, 0.18, 200, 150, 'square');
 }
 
-export function explosion(metres: number) {
+// Sound takes time to arrive, and distance takes the edge off it.
+const away = (metres: number, side: number): Play => ({ at: Math.min(0.12, metres / 340), pan: side * 0.8, muffle: Math.max(1200, 16000 - metres * 380) });
+export function explosion(metres: number, side = 0) {
   if (!ctx) return;
   const t = ctx.currentTime + Math.min(0.1, metres / 340), v = Math.min(1, 9 / (metres + 6));
+  if (play('blast', { ...away(metres, side), vol: Math.min(1.3, v * 1.5), rate: 0.92 })) { tone(t, 0.5, v * 0.6, 85, 26); return; }
   hiss(t, 0.06, v, 'highpass', 1800); hiss(t, 0.7, v, 'lowpass', 2600, 90); hiss(t + 0.05, 2, v * 0.45, 'lowpass', 700, 60);
   tone(t, 0.6, v, 95, 24); tone(t, 0.25, v * 0.6, 180, 40, 'triangle');
 }
 /** A round going past. `side` is -1 for left to 1 for right. */
 export function whizz(side: number) {
-  if (!ctx) return;
+  if (!ctx || play('crack', { vol: 0.65, pan: side, rate: 1 + Math.random() * 0.25 })) return;
   const keep = out, pan = ctx.createStereoPanner();
   pan.pan.value = side; pan.connect(keep); out = pan;
   hiss(ctx.currentTime, 0.02, 0.6, 'highpass', 5000); hiss(ctx.currentTime, 0.2, 0.45, 'bandpass', 3800, 900, 4);
   out = keep;
 }
-export const pinSound = () => { if (ctx) { click(0, 2600, 0.3); click(0.12, 1700, 0.2); } };
+export const pinSound = (vol = 0.7) => { if (ctx && !play('pin', { vol })) { click(0, 2600, 0.3); click(0.12, 1700, 0.2); } };
+/** Tearing open a dressing and winding it on. */
+export const patchSound = () => { if (!ctx) return; const t = ctx.currentTime; hiss(t, 0.22, 0.3, 'bandpass', 2600, 5200, 1.2); for (let i = 0; i < 4; i++) hiss(t + 0.5 + i * 0.38, 0.2, 0.13, 'bandpass', 900, 1900, 0.9); };
 export const dangerBeep = () => { if (ctx) tone(ctx.currentTime, 0.07, 0.3, 1900, 1900, 'square'); };
-export function flashSound(metres: number, power: number) {
+/** `power` over 0.25 leaves your ears ringing. */
+export function flashSound(metres: number, power: number, side = 0) {
   if (!ctx) return;
   const t = ctx.currentTime, v = Math.min(1, 9 / (metres + 6));
-  hiss(t, 0.05, v, 'highpass', 2500); hiss(t, 0.4, v * 0.8, 'lowpass', 5000, 200); tone(t, 0.2, v, 160, 40);
+  if (!play('blast', { ...away(metres, side), vol: v * 1.2, rate: 1.55 })) { hiss(t, 0.05, v, 'highpass', 2500); hiss(t, 0.4, v * 0.8, 'lowpass', 5000, 200); tone(t, 0.2, v, 160, 40); }
   if (power > 0.25) { tone(t + 0.05, 1.5 + power * 3, 0.16 * power, 3950, 3900); tone(t + 0.05, 1 + power * 2.4, 0.08 * power, 5870, 5850); }
 }
-export function fireSound(metres: number) {
+export function fireSound(metres: number, side = 0) {
   if (!ctx) return;
-  const t = ctx.currentTime, v = Math.min(1, 6 / (metres + 4));
+  const t = ctx.currentTime, v = Math.min(1, 6 / (metres + 4)), from = away(metres, side), at = from.at!;
+  if (play('bottle', { ...from, vol: v })) { play('whoosh', { ...from, at: at + 0.12, vol: v * 0.9 }); play('burning', { ...from, at: at + 0.4, vol: v * 0.8, rate: 1.08 }); return; }
   for (let i = 0; i < 6; i++) hiss(t + Math.random() * 0.12, 0.06, v * 0.4, 'bandpass', 4200 + Math.random() * 4000, 3000, 8); // glass
   hiss(t + 0.05, 1.1, v * 0.9, 'lowpass', 300, 1400);
   hiss(t + 0.6, 6.2, v * 0.3, 'lowpass', 900, 500);
-  for (let i = 0; i < 40; i++) hiss(t + 0.6 + Math.random() * 6, 0.02, v * 0.3 * Math.random(), 'bandpass', 1800 + Math.random() * 2500, 1500, 3);
 }

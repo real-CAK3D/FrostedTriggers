@@ -105,3 +105,15 @@ body[data-screen=play] #hud { display: block; }
 .plain { background: none; border: 0; padding: 12px 0; color: inherit; text-decoration: underline; text-underline-offset: 3px; justify-self: start; }
 #credits { position: fixed; inset: 0; z-index: 5; overflow: auto; background: #15160f; padding: max(22px, env(safe-area-inset-top)) 22px 22px; }
 #credits > * { max-width: 560px; margin-inline: auto; } #credits a { color: #ff8a3c; }
+#standing { font-weight: 600; font-size: 18px; line-height: 1.15; justify-self: start; padding: 4px 9px; border-radius: 3px; background: var(--plate); } #standing small { font-size: 15px; font-weight: 500; }
+.stack { display: grid; gap: 4px; }
+#hud #left #patch { background: var(--bad); color: #fff; box-shadow: none; padding-inline: 8px; font-size: 18px; line-height: 1.05; }
+#hurt.bleeding { animation: bleed 1.3s ease-in-out infinite; } @keyframes bleed { 0%, 100% { opacity: .22; } 50% { opacity: .5; } }
+#numbers b { white-space: nowrap; } #numbers small { display: block; font-size: 17px; font-weight: 600; }
+.load { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; position: relative; padding: 6px 0 14px; font-weight: 600; } .load i { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; border-radius: 3px; background: var(--bone); transform-origin: left; } .load.heavy i { background: var(--blaze); }
+#shop .note { margin-top: 8px; } #shop .item button { white-space: nowrap; }
+.stats { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); column-gap: 20px; font-variant-numeric: tabular-nums; } .stats li { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#out span { font-size: 22px; } #out button { margin-top: 16px; justify-self: center; }
+@media (prefers-reduced-motion: reduce) { #hurt.bleeding { animation: none; opacity: .35; } }
+.bar.low span { mix-blend-mode: normal; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+@media (orientation: landscape) and (max-height: 520px) { #powers { position: absolute; left: calc(100% + 8px); bottom: 0; width: max-content; } }

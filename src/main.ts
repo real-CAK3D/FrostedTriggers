@@ -5,8 +5,8 @@ import '@fontsource/barlow-condensed/700.css';
 import './style.css';
 import QRCode from 'qrcode';
 import * as THREE from 'three';
-import { ARMOR, MEDKIT, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId } from './catalog';
-import { act, areEnemies, cantBuy, join, powered, priceOf, ranking, reloadTime, setMode, start, teamScores, type BuyId, type GameEvent, type Pellet, type Player } from './rules';
+import { ARMOR, LEVELS, MEDPACK, PACKS, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId, type Zone, ZONE_ORDER, ZONES } from './catalog';
+import { act, areEnemies, burden, cantBuy, carryLimit, join, levelOf, loadOf, powered, priceOf, ranking, setMode, start, teamScores, type BuyId, type GameEvent, type Pellet, type Player, weightOf } from './rules';
 import { identify, LOOK_SIZE, metresAway, shapeOf, zoneAt } from './aim';
 import { KINDS, launchFor, len, THROW, THROWN, type Kind, type Vec } from './field';
 import { Camera } from './camera';
@@ -45,7 +45,7 @@ function show(s: typeof screenName) {
   document.body.dataset.screen = s;
   view.showGun = s === 'play' || s === 'home';
   if (view.onHome !== (s === 'home')) view.setHome(s === 'home');
-  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); letGo(false); view.clearGrenades(); $('scope').hidden = true; }
+  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); letGo(false); view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
 }
 let toastTimer = 0;
 function toast(t: string) {
@@ -120,7 +120,7 @@ function startPractice() {
   drones.clear(); view.clearDrones();
   const base = motion.heading;
   session!.direct((m, now) => {
-    m.minutes = 3;
+    m.minutes = 5;
     m.players[session!.me].team = 1;
     for (let i = 0; i < 4; i++) {
       const id = `drone${i}`;
@@ -135,7 +135,8 @@ function startPractice() {
 function runDrones() {
   const s = session!, now = s.now(), t = now / 1000;
   for (const [id, d] of drones) {
-    const p = s.match.players[id], v = view.drones.get(id)!;
+    const p = s.match.players[id], v = view.drones.get(id);
+    if (!v) continue;
     const yaw = d.yaw + Math.sin(t * d.speed * 2 + d.phase) * 0.55 + Math.sin(t * d.speed * 0.7) * 0.4, pitch = d.pitch + Math.sin(t * d.speed * 3 + d.phase * 2) * 0.12;
     v.pos.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(d.metres + Math.sin(t * 0.5 + d.phase));
     v.obj.visible = !p?.outUntil;
@@ -147,9 +148,9 @@ function runDrones() {
       s.as?.(id, { t: 'throw', kind: 'frag', yaw: Math.atan2(v.pos.x, v.pos.z), launch: launchFor(Math.hypot(v.pos.x, v.pos.z) - 1) });
     }
     if (s.match.phase !== 'live' || !p || p.outUntil || now < d.shootAt) continue;
-    d.shootAt = now + 2600 + Math.random() * 2600;
+    d.shootAt = now + 4000 + Math.random() * 3500;
     if (shopOpen || me()?.outUntil) continue;
-    const hit = Math.random() < 0.45;
+    const hit = Math.random() < 0.25;
     view.beam(v.pos, hit);
     s.direct((m, n) => {
       m.players[id].guns.pistol!.mag = 5; // drones never run dry
@@ -157,8 +158,9 @@ function runDrones() {
     });
   }
 }
+const SCATTER: Zone[] = ['arm', 'leg', 'gut', 'hand', 'foot', 'chest'];
 const droneShot = (m: Session['match'], id: string, hit: boolean, n: number): GameEvent[] =>
-  act(m, id, { t: 'fire', weapon: 'pistol', pellets: hit ? [{ targetId: session!.me, zone: 'limb', metres: 14 }] : [] }, n);
+  act(m, id, { t: 'fire', weapon: 'pistol', pellets: hit ? [{ targetId: session!.me, zone: SCATTER[Math.floor(Math.random() * SCATTER.length)], metres: 14 }] : [] }, n);
 
 // ---- Shooting --------------------------------------------------------------------------------
 let lastAim: { x: number; y: number }[] = [];
@@ -167,7 +169,7 @@ function tryFire() {
   if (!p || !s || s.match.phase !== 'live' || p.outUntil || shopOpen || now < nextShot) return;
   const w = WEAPONS[held];
   if (!w.auto) trigger = false;
-  if (reloading) return;
+  if (reloading || p.patchUntil) return;
   if (mag <= 0) { trigger = false; sound.dryFire(); if ((p.guns[held]?.reserve ?? 0) > 0) reload(); else notice('Out of ammo. Buy more in the shop.', 1500); return; }
   nextShot = now + 60000 / w.rpm;
   mag--; magHoldUntil = now + 500;
@@ -176,7 +178,7 @@ function tryFire() {
   const pellets = shots.map(findTarget).filter((x): x is Pellet => !!x);
   s.send({ t: 'fire', weapon: held, pellets, yaw: motion.yaw, pitch: motion.pitch });
   shots.forEach((o, i) => { if (i < 4) view.ownTracer(o, pellets[0]?.metres ?? 45); });
-  view.fire(); sound.gunshot(held); buzz(Math.min(60, 12 + w.damage * w.pellets * 0.35));
+  view.fire(); sound.gunshot(held); sound.shellDrop(held, held === 'sniper' ? 0.57 : held === 'shotgun' ? 0.38 : 0); buzz(Math.min(60, 12 + w.damage * w.pellets * 0.35));
   drawAmmo();
 }
 
@@ -201,8 +203,14 @@ function findTarget(o: { x: number; y: number }): Pellet | null {
 
 function reload() {
   const p = me();
-  if (!p || reloading || p.outUntil || mag >= WEAPONS[held].mag || !(p.guns[held]?.reserve)) return;
+  if (!p || reloading || p.patchUntil || p.outUntil || mag >= WEAPONS[held].mag || !(p.guns[held]?.reserve)) return;
   session!.send({ t: 'reload' });
+}
+function patch() {
+  const p = me();
+  if (!p || p.outUntil || p.patchUntil || !p.bleed) return;
+  if (p.packs < 1) { notice('No med packs. Buy one in the shop.'); return; }
+  trigger = false; view.aiming = false; session!.send({ t: 'patch' }); sound.stopHandling(); sound.patchSound(); buzz(30);
 }
 function hold(id: WeaponId) {
   if (!me()?.guns[id] || id === held) return;
@@ -210,7 +218,7 @@ function hold(id: WeaponId) {
   setHeld(id);
 }
 function setHeld(id: WeaponId) {
-  held = id; view.hold(id); view.aiming = false; magHoldUntil = 0; nextShot = performance.now() + 250;
+  held = id; view.hold(id); view.aiming = false; magHoldUntil = 0; nextShot = performance.now() + 200 + WEAPONS[id].kg * 45; // heavy guns take longer to bring up
   mag = me()?.guns[id]?.mag ?? 0;
   sound.switchSound();
 }
@@ -225,7 +233,7 @@ addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'g') cook(); else if (k === 'f') nextKind();
   const go = { w: 0, a: Math.PI / 2, s: Math.PI, d: -Math.PI / 2 }[k]; if (go !== undefined && !motion.live) motion.step(1, go);
-  if (k === 'r') reload(); else if (k === 'b') openShop(!shopOpen); else if (k === 'q') swap(); else if (k === 'escape') openShop(false);
+  if (k === 'r') reload(); else if (k === 'h') patch(); else if (k === 'b') openShop(!shopOpen); else if (k === 'q') swap(); else if (k === 'escape') openShop(false);
   else if (/^[1-6]$/.test(k)) hold(WEAPON_ORDER[+k - 1]);
 });
 // ---- Grenades: hold the button to see the arc, tilt the phone to move it, let go to throw --------
@@ -246,6 +254,8 @@ fragButton.addEventListener('pointerup', (e) => { const r = fragButton.getBoundi
 fragButton.addEventListener('pointercancel', () => letGo(false));
 addEventListener('keyup', (e) => { if (e.key.toLowerCase() === 'g') letGo(true); });
 
+/** Which ear something is on: -1 left, 1 right. */
+const sideOf = (at: Vec) => view.place(at[0], at[1], 0).normalize().applyQuaternion(view.look.clone().invert()).x;
 /** Somebody else fired: show it coming from where they are. */
 function incoming(e: Extract<GameEvent, { t: 'shot' }>) {
   const s = session!;
@@ -317,7 +327,7 @@ function hitMark(e: Extract<GameEvent, { t: 'hit' }>) {
   const dx = at.x - innerWidth / 2, dy = at.y - innerHeight / 2;
   const m = $('marker'); m.className = kind;
   m.animate([{ opacity: 1, transform: `translate(${dx}px,${dy}px) scale(${e.out ? 1.8 : 1.35})` }, { opacity: 1, transform: `translate(${dx}px,${dy}px) scale(1)`, offset: 0.35 }, { opacity: 0, transform: `translate(${dx}px,${dy}px) scale(1)` }], { duration: e.out ? 520 : 260 });
-  const n = document.createElement('b'); n.className = kind; n.textContent = String(e.damage); $('numbers').append(n);
+  const n = document.createElement('b'); n.className = kind; n.innerHTML = `${e.weapon in THROWN ? THROWN[e.weapon as Kind].short : ZONES[e.zone].name} +${Number(e.points)}${e.streak > 2 ? `<small>${Number(e.streak)} hits in a row</small>` : ''}`; $('numbers').append(n);
   const x = dx + 26 + Math.random() * 26, y = dy - 26 - Math.random() * 16;
   n.animate([{ transform: `translate(${x}px,${y}px)`, opacity: 1 }, { transform: `translate(${x + 8}px,${y - 46}px)`, opacity: 0 }], { duration: 850, easing: 'ease-out' }).onfinish = () => n.remove();
   sound.hitSound(kind);
@@ -327,22 +337,26 @@ function onEvent(e: GameEvent) {
   if (e.t === 'hit') {
     if (e.from === mine && e.to !== mine) {
       if (e.weapon in THROWN) lastAim = [];
-      hitMark(e);
-      if (e.out) { notice(`${nameOf(e.to)} is out${e.zone === 'head' ? ', headshot' : ''}`); buzz([30, 40, 60]); const d = view.drones.get(e.to); if (d) view.burst(d.pos, true); }
+      if (e.cause) sound.hitSound('out'); else hitMark(e);
+      if (e.out) { notice(`${nameOf(e.to)} ${e.cause ? 'bled out' : 'is out'}${e.zone === 'head' ? ', headshot' : ''}${e.cause ? ` +${e.points}` : ''}`); buzz([30, 40, 60]); const d = view.drones.get(e.to); if (d) view.burst(d.pos, true); }
     }
     if (e.to === mine) {
       sound.hurtSound(); buzz(e.out ? [200, 60, 300] : 90);
       $('hurt').animate([{ opacity: Math.min(1, 0.4 + e.damage / 60) }, { opacity: 0 }], { duration: 650 });
-      if (e.out) { trigger = false; view.aiming = false; letGo(false); }
+      if (e.out) { sound.stopHandling(); trigger = false; view.aiming = false; letGo(false); }
     }
-    if (e.out) feed(e.from === e.to ? `${nameOf(e.to)} got caught in ${e.to === mine ? 'your' : 'their'} own ${e.weapon === 'fire' ? 'fire' : 'grenade'}` : `${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}${e.weapon === 'frag' ? ' with a grenade' : e.weapon === 'fire' ? ' with fire' : ''}`);
-  } else if (e.t === 'shot') { if (e.from !== mine) { sound.gunshot(e.weapon, true); incoming(e); } }
-  else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.yaw, e.launch, motion.pos); if (e.from !== mine) sound.pinSound(); }
+    if (e.cause) feed(`${nameOf(e.to)} bled out`);
+    else if (e.out) feed(e.from === e.to ? `${nameOf(e.to)} got caught in ${e.to === mine ? 'your' : 'their'} own ${e.weapon === 'fire' ? 'fire' : 'grenade'}` : `${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}${e.weapon === 'frag' ? ' with a grenade' : e.weapon === 'fire' ? ' with fire' : ''}`);
+  } else if (e.t === 'shot') { if (e.from !== mine) { const at = e.rel?.[mine]; sound.gunshot(e.weapon, true, at ? len(at) : 25, at ? sideOf(at) : 0); incoming(e); } }
+  else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.yaw, e.launch, motion.pos); if (e.from !== mine) sound.pinSound(0.25); }
   else if (e.t === 'flashed') { if (e.to === mine) blinded(e.power); else { if (e.from === mine) feed(`You blinded ${nameOf(e.to)}`); const d = drones.get(e.to); if (d && practice) d.shootAt = d.throwAt = Math.max(d.shootAt, session!.now() + 5000 * e.power); } }
-  else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n); if (e.kind === 'flash') sound.flashSound(d ?? 40, 0); else if (e.kind === 'fire') sound.fireSound(d ?? 40); else sound.explosion(d ?? 40); if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
+  else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n), side = flashAt ? sideOf(flashAt) : 0; if (e.kind === 'flash') sound.flashSound(d ?? 40, 0, side); else if (e.kind === 'fire') sound.fireSound(d ?? 40, side); else sound.explosion(d ?? 40, side); if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
   else if (e.t === 'bought' && e.id === mine) { sound.chime(true); buzz(20); }
   else if (e.t === 'refused' && e.id === mine) { sound.chime(false); toast(e.why); }
-  else if (e.t === 'back' && e.id === mine) notice('Back in');
+  else if (e.t === 'back' && e.id === mine) notice(`Back in. ${e.left > 1 ? `${e.left} lives left` : e.left ? '1 life left' : 'This is your last life'}`, 2600);
+  else if (e.t === 'level' && e.id === mine) { const g = WEAPON_ORDER.find((w) => WEAPONS[w].level === e.level); sound.chime(true); buzz([20, 40, 20]); notice(`Level ${e.level}. ${g ? `${WEAPONS[g].name} unlocked` : 'You can carry more'}`, 2600); }
+  else if (e.t === 'patched' && e.id === mine) { sound.chime(true); notice('Bleeding stopped'); }
+  else if (e.t === 'found' && e.id === mine) { sound.switchSound(); notice(`You found ${e.rounds} loose rounds`); }
   else if (e.t === 'start') { mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
   else if (e.t === 'over') { sound.chime(true); buzz(400); }
 }
@@ -369,6 +383,7 @@ function lobby(s: Session) {
     ${s.host ? `<div class="code"><img alt="Scan to join" src="${qr}"><div>Others scan this, or type<strong>${s.code}</strong></div></div>` : ''}
     <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
     <p class="note">Scanning teaches the game who is who by clothing. With three or more players, wear clearly different colours.</p>
+    <h3>Rules</h3><p>You can come back ${RULES.lives} times. After that you are out for good. Wounds bleed until you use a med pack, and lost health stays lost. Better aim pays more points.</p>
     <h3>Location</h3>${motion.gps ? `<p>On, accurate to about ${Math.round(motion.gps.acc)} m.</p>` : `<button class="quiet" data-act="gps">Turn on location</button><p class="note" style="margin-top:8px">Grenades and incoming fire use it to know where everyone is. It is shared only with players in this match. Best outdoors.</p>`}
     ${s.host ? `<h3>Match</h3><div class="row">${option('Everyone for themselves', 'mode:solo', !teams)}${option('Teams', 'mode:teams', teams)}</div><div class="row" style="margin-top:10px">${RULES.matchMinutes.map((n) => option(`${n} min`, `mins:${n}`, m.minutes === n)).join('')}</div>` : ''}
     <div class="actions">${s.host ? `<button class="big" data-act="start" ${why ? 'disabled' : ''}>${why || 'Start match'}</button>` : '<p>The host starts the match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
@@ -376,10 +391,11 @@ function lobby(s: Session) {
 
 function results(s: Session) {
   const list = ranking(s.match), teams = s.match.mode === 'teams', [a, b] = teamScores(s.match), my = me();
-  const title = practice ? 'Practice over' : teams ? (a === b ? 'Tie game' : `${a > b ? 'Orange' : 'Blue'} team wins`) : list[0]?.id === s.me ? 'You win' : `${esc(list[0]?.name ?? '')} wins`;
+  const title = practice ? (my?.dead ? 'Out of lives' : list.every((p) => p.id === s.me || p.dead) ? 'All drones destroyed' : 'Practice over') : teams ? (a === b ? 'Tie game' : `${a > b ? 'Orange' : 'Blue'} team wins`) : list[0]?.id === s.me ? 'You win' : `${esc(list[0]?.name ?? '')} wins`;
   put($('results'), `<h2>${title}</h2>${teams ? `<p class="lead"><span class="t1">Orange ${a}</span>, <span class="t2">Blue ${b}</span></p>` : ''}
     <table><thead><tr><th>Player</th><th>Score</th><th>Tags</th><th>Outs</th><th>Accuracy</th></tr></thead><tbody>${list.filter((p) => !drones.has(p.id) || !practice).map((p) => `<tr class="${p.id === s.me ? 'me' : ''}"><td>${esc(p.name)}</td><td>${p.score}</td><td>${p.tags}</td><td>${p.outs}</td><td>${p.shots ? Math.round((p.hits / p.shots) * 100) : 0}%</td></tr>`).join('')}</tbody></table>
-    <p class="lead">${my?.headshots ?? 0} ${my?.headshots === 1 ? 'headshot' : 'headshots'}</p>
+    ${my ? `<h3>Your shooting</h3><ul class="stats">${[['Level', levelOf(my.score)], ['Hits', `${my.hits} of ${my.shots}`], ['Most in a row', my.bestStreak], ['Longest hit', my.longest ? `${my.longest.toFixed(0)} m` : '0 m'], ['Headshot tags', my.headshots]].map(([k, v]) => `<li>${k}<b>${v}</b></li>`).join('')}</ul>
+    <h3>Where your hits landed</h3><ul class="stats">${ZONE_ORDER.map((z) => `<li>${ZONES[z].name}<b>${my.zones[z]}</b></li>`).join('')}</ul>` : ''}
     <div class="actions">${practice || s.host ? `<button class="big" data-act="again">Play again</button>` : '<p>The host can start another match.</p>'}<button class="quiet" data-act="leave">Leave</button></div>`);
 }
 
@@ -397,14 +413,19 @@ function hud(s: Session) {
   const p = me(); if (!p) return;
   if (p.held !== held && (performance.now() > nextShot || !p.guns[held])) setHeld(p.held);
   const busyNow = p.reloadUntil > s.now();
-  if (busyNow && !reloading) { view.startReload(p.reloadUntil - s.now()); sound.reloadSound(reloadTime(p, s.now())); }
+  if (busyNow && !reloading) { view.startReload(p.reloadUntil - s.now()); sound.reloadSound(p.held, p.reloadUntil - s.now()); }
   if (!busyNow && reloading) { view.stopReload(); magHoldUntil = 0; }
   reloading = busyNow;
   if (performance.now() > magHoldUntil && p.held === held) mag = p.guns[held]!.mag;
   drawAmmo();
   $('reload').classList.toggle('busy', reloading);
   $('reload').lastElementChild!.textContent = reloading ? 'Reloading' : 'Reload';
-  bar('.bar.health', p.health, RULES.health).classList.toggle('low', p.health <= 30);
+  const bleeding = p.bleed > 0 && !p.outUntil, low = bar('.bar.health', Math.ceil(p.health), RULES.health).classList;
+  low.toggle('low', p.health <= 30 || bleeding);
+  $('hurt').classList.toggle('bleeding', bleeding);
+  $('patch').hidden = !bleeding;
+  $('patch').textContent = p.patchUntil ? 'Dressing the wound' : p.packs ? `Stop bleeding (${p.packs})` : 'Bleeding, no med pack';
+  view.lowered = p.patchUntil > 0;
   bar('.bar.armor', p.armor, RULES.maxArmor).hidden = p.armor <= 0;
   $('points').textContent = String(p.points);
   if (!cooking && p.throws[kind] < 1) kind = carrying()[0] ?? kind;
@@ -413,20 +434,25 @@ function hud(s: Session) {
   $('swap').textContent = WEAPONS[held].name; $('swap').hidden = owned().length < 2;
   if (s.match.mode === 'teams') { const [a, b] = teamScores(s.match); put($('scoreline'), `<span class="t1">Orange ${a}</span><br><span class="t2">Blue ${b}</span>`); }
   else put($('scoreline'), `Score ${p.score}<br>Tags ${p.tags}`);
+  const level = levelOf(p.score), next = LEVELS[level];
+  put($('standing'), `Level ${level}${next ? ` <small>${next - p.score} to go</small>` : ''}<br>${p.outs >= RULES.lives ? 'Last life' : `Lives ${RULES.lives - p.outs}`}`);
   if (shopOpen) drawShop();
 }
 
 function openShop(on: boolean) { shopOpen = on; $('shop').hidden = !on; $('hud').hidden = on; if (on) { trigger = false; view.aiming = false; drawShop(); } }
 function drawShop() {
   const p = me(), s = session; if (!p || !s) return;
-  const item = (id: BuyId, name: string, info: string) => { const why = cantBuy(p, id, s.now()); return `<div class="item"><div><strong>${name}</strong><small>${info}</small></div><button data-act="buy:${id}" ${why ? 'disabled' : ''}>${why && !why.startsWith('Need') ? why : priceOf(id)}</button></div>`; };
+  const item = (id: BuyId, name: string, info: string) => { const why = cantBuy(p, id, s.now()); return `<div class="item"><div><strong>${name}</strong><small>${info}</small></div><button data-act="buy:${id}" ${why ? 'disabled' : ''}>${why && !why.startsWith('Need') ? why : priceOf(id, p)}</button></div>`; };
+  const kg = (n: number) => `${n < 1 ? n.toFixed(2).replace(/0$/, '') : n.toFixed(1)} kg`, load = loadOf(p), limit = carryLimit(p), level = levelOf(p.score), rig = PACKS[p.rig];
   const top = $('shop').scrollTop;
   put($('shop'), `<header><b>${p.points} points</b><button data-act="shop">Back to the match</button></header>
-    <h3>Ammo</h3><div class="goods">${owned().map((w) => item(`ammo:${w}`, `${WEAPONS[w].name} magazine`, `${WEAPONS[w].mag} rounds. You carry ${p.guns[w]!.reserve} of ${WEAPONS[w].maxReserve}.`)).join('')}</div>
-    <h3>Armor and health</h3><div class="goods">${item('armor:light', ARMOR.light.name, `${ARMOR.light.amount} armor`)}${item('armor:heavy', ARMOR.heavy.name, `${ARMOR.heavy.amount} armor`)}${item('medkit', MEDKIT.name, `Restores ${MEDKIT.amount} health`)}</div>
-    <h3>Grenades</h3><div class="goods">${KINDS.map((k) => item(`throw:${k}`, THROWN[k].name, `${THROWN[k].blurb} Reaches ${THROWN[k].radius} m, you included. You carry ${p.throws[k]} of ${THROW.max}.`)).join('')}</div>
+    <div class="load ${load / limit > 0.7 ? 'heavy' : ''}"><span>Carrying ${load.toFixed(1)} of ${limit.toFixed(1)} kg</span><span>Level ${level}${LEVELS[level] ? `, next at ${LEVELS[level]} score` : ''}</span><i style="transform:scaleX(${Math.min(1, load / limit)})"></i></div>
+    <p class="note">Close to the limit, you reload slower and your aim shakes.</p>
+    <h3>Ammo</h3><div class="goods">${owned().map((w) => item(`ammo:${w}`, `${WEAPONS[w].name}, ${WEAPONS[w].crate} rounds`, `${kg(weightOf(`ammo:${w}`, p))}. You have ${p.guns[w]!.mag + p.guns[w]!.reserve} rounds.`)).join('')}</div>
+    <h3>Gear</h3><div class="goods">${item('medpack', MEDPACK.name, `Stops bleeding. Does not restore health. ${kg(MEDPACK.kg)}. You have ${p.packs} of ${MEDPACK.max}.`)}${item('rig', (rig ?? PACKS[PACKS.length - 1]).name, rig ? `Carry ${rig.kg} kg more` : 'You have the biggest pack')}${item('armor:light', ARMOR.light.name, `${ARMOR.light.amount} armor for chest and gut, ${kg(3)}`)}${item('armor:heavy', ARMOR.heavy.name, `${ARMOR.heavy.amount} armor for chest and gut, ${kg(6)}`)}</div>
+    <h3>Weapons</h3><div class="goods">${WEAPON_ORDER.filter((w) => w !== 'pistol').map((w) => { const g = WEAPONS[w], info = `${g.kind}. Damage ${g.damage}${g.pellets > 1 ? ` x ${g.pellets}` : ''}, best within ${g.range} m.`; return p.guns[w] ? `<div class="item"><div><strong>${g.name}</strong><small>${info} ${kg(g.kg)} empty.</small></div><button class="quiet" data-act="sell:${w}">Sell for ${Math.floor(g.price / 2)}</button></div>` : item(`gun:${w}`, g.name, `${info} ${kg(weightOf(`gun:${w}`, p))} with ${g.mag + g.reserve} rounds. ${level < g.level ? `Costs ${g.price}.` : ''}`); }).join('')}</div>
+    <h3>Grenades</h3><div class="goods">${KINDS.map((k) => item(`throw:${k}`, THROWN[k].name, `${THROWN[k].blurb} Reaches ${THROWN[k].radius} m, you included. ${kg(THROWN[k].kg)}. You carry ${p.throws[k]} of ${THROW.max}.`)).join('')}</div>
     <h3>Power-ups</h3><div class="goods">${POWER_ORDER.filter((id) => !(practice && id === 'radar')).map((id) => item(`power:${id}`, POWERS[id].name, `${POWERS[id].blurb} for ${POWERS[id].ms / 1000} seconds`)).join('')}</div>
-    <h3>Weapons</h3><div class="goods">${WEAPON_ORDER.filter((w) => w !== 'pistol').map((w) => { const g = WEAPONS[w]; return item(`gun:${w}`, g.name, `${g.kind}. Damage ${g.damage}${g.pellets > 1 ? ` x ${g.pellets}` : ''}, ${g.rpm} a minute, ${g.mag} rounds, best within ${g.range} m.`); }).join('')}</div>
     <div class="actions"><button class="quiet" data-act="leave">Leave the match</button></div>`);
   $('shop').scrollTop = top;
 }
@@ -475,6 +501,8 @@ document.addEventListener('click', (e) => {
   if (a === 'scanstop') stopScan();
   if (a === 'shop') openShop(!shopOpen);
   if (a === 'buy') s.send({ t: 'buy', item: arg as BuyId });
+  if (a === 'sell') s.send({ t: 'sell', weapon: arg as WeaponId });
+  if (a === 'patch') patch();
   if (a === 'reload') reload();
   if (a === 'swap') swap();
   if (a === 'nextkind') nextKind();
@@ -496,17 +524,25 @@ function frame() {
   if (scan) runScan(now);
   if (now - slow > 80) { slow = now; if (screenName === 'play' && s) everySoOften(s); else drawMarks(!!scan); }
 }
+let was: { pos: [number, number]; at: number } = { pos: [0, 0], at: 0 }, speed = 0;
+/** Walking, wounds and weight all spoil your aim. */
+function steadiness(p: Player, now: number) {
+  if (now - was.at > 400) { const v = Math.hypot(motion.pos[0] - was.pos[0], motion.pos[1] - was.pos[1]) / ((now - was.at) / 1000); speed += (Math.min(6, v) - speed) * 0.6; was = { pos: [...motion.pos], at: now }; }
+  view.unsteady = 1 + Math.min(1, speed / 3) * (p.hurtLeg ? 1.4 : 0.7) + (p.hurtArm ? 0.5 : 0) + burden(p) * 0.4;
+}
 function everySoOften(s: Session) {
   const p = me(); if (!p) return;
+  steadiness(p, performance.now()); hud(s);
   const left = Math.max(0, Math.ceil((s.match.endsAt - s.now()) / 1000));
   $('clock').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   const out = p.outUntil > 0; $('out').hidden = !out;
-  if (out) put($('out'), `You are out<strong>${Math.max(1, Math.ceil((p.outUntil - s.now()) / 1000))}</strong>`);
+  if (p.dead) put($('out'), `Out of lives<strong>Done</strong><span>${s.match.mode === 'teams' ? 'Your team can still win.' : 'The others play on.'}</span><button class="quiet" data-act="leave">Leave the match</button>`);
+  else if (out) put($('out'), `You are out<strong>${Math.max(1, Math.ceil((p.outUntil - s.now()) / 1000))}</strong>`);
   put($('powers'), [p.safeUntil > s.now() ? 'Protected' : '', ...POWER_ORDER.filter((id) => powered(p, id, s.now())).map((id) => `${POWERS[id].name} ${Math.ceil((p.powers[id]! - s.now()) / 1000)}`)].filter(Boolean).join('<br>'));
   $('scope').hidden = !view.scoped;
   $('aimbtn').setAttribute('aria-pressed', String(view.aiming));
-  const w = WEAPONS[held], c = $('cross');
-  c.style.setProperty('--gap', `${Math.max(4, Math.min(90, camera.screenFocal * (w.spread + Math.abs(view.kick))))}px`);
+  const c = $('cross');
+  c.style.setProperty('--gap', `${Math.max(4, Math.min(90, camera.screenFocal * (view.spreadOf(held) + Math.abs(view.kick))))}px`);
   c.style.display = view.scoped ? 'none' : ''; c.classList.toggle('ads', view.aiming);
   const mid = camera.toCamera(innerWidth / 2, innerHeight / 2);
   c.classList.toggle('on', practice ? !!view.droneAt({ x: 0, y: 0 }) : camera.bodies().some((b) => zoneAt(b, mid.x, mid.y)));
@@ -542,5 +578,5 @@ function drawMarks(on: boolean) {
 
 show('home');
 frame();
-if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');

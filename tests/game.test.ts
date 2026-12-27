@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RULES, WEAPONS } from '../src/catalog';
-import { act, join, leave, newMatch, setMode, start, tick, type Match, type Pellet } from '../src/rules';
+import { act, blast, burden, cantBuy, carryLimit, join, leave, levelOf, loadOf, newMatch, reloadTime, setMode, start, tick, type Match, type Pellet } from '../src/rules';
 import { colourBins, identify, metresAway, zoneAt, type Body } from '../src/aim';
 
 function game(mode: 'solo' | 'teams' = 'solo'): Match {
@@ -11,7 +11,7 @@ function game(mode: 'solo' | 'teams' = 'solo'): Match {
   tick(m, 5000); // past spawn protection
   return m;
 }
-const at = (targetId: string, zone: Pellet['zone'] = 'torso', metres = 5): Pellet => ({ targetId, zone, metres });
+const at = (targetId: string, zone: Pellet['zone'] = 'chest', metres = 5): Pellet => ({ targetId, zone, metres });
 const shoot = (m: Match, now: number, ...pellets: Pellet[]) => act(m, 'a', { t: 'fire', weapon: m.players.a.held, pellets }, now);
 
 describe('shooting', () => {
@@ -20,8 +20,8 @@ describe('shooting', () => {
     shoot(m, 5000, at('b'));
     expect(m.players.b.health).toBe(76);
     expect(m.players.a.guns.pistol!.mag).toBe(14);
-    expect(m.players.a.score).toBe(24);
-    expect(m.players.a.points).toBe(RULES.startPoints + 24);
+    expect(m.players.a.score).toBe(25);
+    expect(m.players.a.points).toBe(RULES.startPoints + 25);
   });
   it('a tag puts you out, then you come back', () => {
     const m = game();
@@ -32,12 +32,12 @@ describe('shooting', () => {
     const score = m.players.a.score;
     shoot(m, 6500, at('b'));
     expect(m.players.a.score).toBe(score); // no points for shooting someone who is out
-    expect(tick(m, 5600 + RULES.respawnMs)).toContainEqual({ t: 'back', id: 'b' });
+    expect(tick(m, 5600 + RULES.respawnMs)).toContainEqual({ t: 'back', id: 'b', left: 2 });
     expect(m.players.b.health).toBe(100);
   });
   it('ignores shots faster than the weapon can fire', () => {
     const m = game();
-    for (let i = 0; i < 50; i++) shoot(m, 5000 + i, at('b', 'limb'));
+    for (let i = 0; i < 50; i++) shoot(m, 5000 + i, at('b', 'arm'));
     expect(m.players.a.shots).toBeLessThanOrEqual(3);
   });
   it('allows the full rate of fire', () => {
@@ -58,7 +58,7 @@ describe('shooting', () => {
   });
   it('is weaker far away', () => {
     const m = game();
-    shoot(m, 5000, at('b', 'torso', 40));
+    shoot(m, 5000, at('b', 'chest', 40));
     expect(m.players.b.health).toBeGreaterThan(80);
   });
 });
@@ -70,32 +70,128 @@ describe('reload and shop', () => {
     shoot(m, 5300);
     expect(m.players.a.guns.pistol!.mag).toBe(14);
     tick(m, 5200 + WEAPONS.pistol.reloadMs);
-    expect(m.players.a.guns.pistol).toEqual({ mag: 15, reserve: 59 });
+    expect(m.players.a.guns.pistol).toEqual({ mag: 15, reserve: 14 });
   });
   it('sells armor that soaks damage, and refuses when broke', () => {
     const m = game();
     act(m, 'b', { t: 'buy', item: 'armor:light' }, 5000);
-    expect(m.players.b).toMatchObject({ armor: 50, points: 50 });
+    expect(m.players.b).toMatchObject({ armor: 50, points: 0 });
     expect(act(m, 'b', { t: 'buy', item: 'gun:sniper' }, 5000)[0].t).toBe('refused');
     shoot(m, 5000, at('b'));
-    expect(m.players.b.armor).toBe(34);
-    expect(m.players.b.health).toBe(92);
+    expect(m.players.b.armor).toBe(32);
+    expect(m.players.b.health).toBe(94);
   });
   it('sells weapons and power-ups', () => {
     const m = game();
-    m.players.a.points = 2000;
+    m.players.a.points = 2000; m.players.a.score = 1600;
     act(m, 'a', { t: 'buy', item: 'gun:sniper' }, 5000);
     act(m, 'a', { t: 'buy', item: 'power:damage' }, 5000);
     expect(m.players.a.held).toBe('sniper');
-    expect(m.players.a.points).toBe(2000 - 1200 - 350);
+    expect(m.players.a.points).toBe(2000 - 450 - 200);
     shoot(m, 5000, at('b'));
     expect(m.players.b.health).toBe(0);
   });
   it('rejects nonsense items', () => {
     const m = game();
     expect(act(m, 'a', { t: 'buy', item: 'gun:nuke' as never }, 5000)[0].t).toBe('refused');
-    expect(m.players.a.points).toBe(200);
+    expect(m.players.a.points).toBe(RULES.startPoints);
   });
+});
+
+describe('aim pays', () => {
+  it('pays more for better places and for hits in a row', () => {
+    const paid = (zone: Pellet['zone']) => { const m = game(); shoot(m, 5000, at('b', zone)); return m.players.a.score; };
+    expect(['head', 'chest', 'gut', 'arm', 'leg', 'hand', 'foot'].map((z) => paid(z as Pellet['zone']))).toEqual([50, 25, 20, 15, 15, 10, 10]);
+    const m = game();
+    shoot(m, 5000, at('b', 'hand')); shoot(m, 5300, at('b', 'hand')); shoot(m, 5600, at('b', 'hand'));
+    expect(m.players.a.score).toBe(10 + 11 + 12);
+    shoot(m, 5900); shoot(m, 6200, at('b', 'hand'));
+    expect(m.players.a.score).toBe(33 + 10);
+    expect(m.players.a).toMatchObject({ bestStreak: 3, hits: 4, shots: 5, zones: { hand: 4 } });
+  });
+});
+
+describe('bleeding', () => {
+  it('drains a wounded player until they are out, and credits the shooter', () => {
+    const m = game();
+    shoot(m, 5000, at('b'));
+    const seen = []; let t = 5000;
+    while (!m.players.b.outUntil && t < 120000) seen.push(...tick(m, (t += 50)));
+    expect(t).toBeGreaterThan(30000); expect(t).toBeLessThan(60000);
+    expect(m.players.a.tags).toBe(1);
+    expect(seen).toContainEqual(expect.objectContaining({ t: 'hit', to: 'b', from: 'a', out: true, cause: 'bleed', points: 100 }));
+    expect(m.players.b.bleed).toBe(0);
+  });
+  it('a med pack stops it without giving health back', () => {
+    const m = game();
+    shoot(m, 5000, at('b', 'arm')); tick(m, 9000);
+    const before = m.players.b.health, slow = reloadTime(m.players.b, 9000);
+    expect(before).toBeLessThan(86);
+    act(m, 'b', { t: 'patch' }, 9000);
+    expect(act(m, 'b', { t: 'fire', weapon: 'pistol', pellets: [] }, 9500)).toEqual([]); // hands are busy
+    expect(tick(m, 11200)).toContainEqual({ t: 'patched', id: 'b' });
+    const after = m.players.b.health; tick(m, 60000);
+    expect(m.players.b.health).toBe(after); expect(after).toBeLessThan(before);
+    expect(m.players.b).toMatchObject({ packs: 1, hurtArm: false }); expect(reloadTime(m.players.b, 60000)).toBeLessThan(slow);
+  });
+  it('switching weapon stops the dressing', () => {
+    const m = game(); shoot(m, 5000, at('b')); act(m, 'b', { t: 'patch' }, 5100); act(m, 'b', { t: 'hold', weapon: 'pistol' }, 5200); tick(m, 9000);
+    expect(m.players.b.bleed).toBeGreaterThan(0); expect(m.players.b.packs).toBe(2);
+  });
+});
+
+describe('lives', () => {
+  const kill = (m: Match, id: string, t: number) => { tick(m, t); m.players.a.guns.pistol!.mag = 15; m.players[id].health = 1; m.players[id].safeUntil = 0; shoot(m, t, at(id)); };
+  it('three come-backs, and the fourth is the end', () => {
+    const m = game();
+    for (let i = 0; i < 4; i++) { expect(m.players.b.dead).toBe(false); kill(m, 'b', 10000 + i * 10000); }
+    expect(m.players.b).toMatchObject({ dead: true, outs: 4 });
+    tick(m, 60000);
+    expect(m.players.b.outUntil).toBeGreaterThan(1e9);
+    expect(m.phase).toBe('live'); // Cy is still in
+    expect(cantBuy(m.players.b, 'medpack', 60000)).toBe('Out');
+    for (let i = 0; i < 4; i++) kill(m, 'c', 70000 + i * 10000);
+    const score = m.players.a.score;
+    expect(tick(m, 100100)).toContainEqual({ t: 'over' });
+    expect(m.players.a.score).toBe(score + RULES.survivorPoints);
+  });
+  it('a team ends when its last player does', () => {
+    const m = game('teams'); // b is alone
+    for (let i = 0; i < 4; i++) kill(m, 'b', 10000 + i * 10000);
+    expect(tick(m, 40100)).toContainEqual({ t: 'over' });
+  });
+});
+
+describe('levels and weight', () => {
+  it('unlocks weapons by level and says when one is reached', () => {
+    const m = game(), a = m.players.a; a.points = 5000;
+    expect(cantBuy(a, 'gun:shotgun', 0)).toBe('Level 2');
+    a.score = 90;
+    expect(shoot(m, 5000, at('b'))).toContainEqual({ t: 'level', id: 'a', level: 2 });
+    expect(cantBuy(a, 'gun:shotgun', 0)).toBeNull();
+    expect(cantBuy(a, 'gun:lmg', 0)).toBe('Level 6');
+  });
+  it('refuses what is too heavy until you carry a bigger pack or sell something', () => {
+    const m = game(), a = m.players.a; a.points = 5000; a.score = 850;
+    expect(levelOf(a.score)).toBe(6);
+    expect(cantBuy(a, 'gun:lmg', 0)).toMatch(/kg over/);
+    act(m, 'a', { t: 'buy', item: 'rig' }, 5000); act(m, 'a', { t: 'buy', item: 'rig' }, 5000);
+    act(m, 'a', { t: 'buy', item: 'gun:lmg' }, 5000);
+    expect(a.held).toBe('lmg'); expect(loadOf(a)).toBeLessThanOrEqual(carryLimit(a)); expect(burden(a)).toBeGreaterThan(0);
+    for (let i = 0; i < 40; i++) act(m, 'a', { t: 'buy', item: 'ammo:lmg' }, 5000);
+    expect(loadOf(a)).toBeLessThanOrEqual(carryLimit(a) + 0.001);
+    const points = a.points; act(m, 'a', { t: 'sell', weapon: 'lmg' }, 5000);
+    expect(a).toMatchObject({ held: 'pistol', points: points + 300 }); expect(a.guns.lmg).toBeUndefined();
+  });
+  it('armor covers the body only, and heavy rounds get through more', () => {
+    const left = (gun: 'pistol' | 'sniper', zone: Pellet['zone']) => { const m = game(); m.players.a.guns.sniper = { mag: 5, reserve: 0 }; m.players.a.held = gun; m.players.b.armor = 100; shoot(m, 5000, at('b', zone)); return 100 - m.players.b.armor; };
+    expect(left('pistol', 'leg')).toBe(0); expect(left('pistol', 'chest')).toBe(18); expect(left('sniper', 'chest')).toBe(26);
+  });
+  it('never leaves anyone without rounds or money for good', () => {
+    const m = game(), a = m.players.a; a.points = 0; a.guns.pistol = { mag: 0, reserve: 0 };
+    tick(m, 6000); expect(tick(m, 16100)).toContainEqual({ t: 'found', id: 'a', rounds: 5 }); expect(a.guns.pistol!.reserve).toBe(5);
+  });
+  it('burns hurt but do not bleed', () => { const m = game(); blast(m, 'a', 'fire', [{ id: 'b', metres: 1 }], 5000); expect(m.players.b.health).toBe(87); expect(m.players.b.bleed).toBe(0); });
 });
 
 it('ends on time and keeps scores when someone drops', () => {
@@ -111,13 +207,17 @@ describe('aiming', () => {
     const set = (i: number, x: number, y: number) => (pts[i] = { x, y, v: 1 });
     set(0, 100, 50); set(7, 108, 48); set(8, 92, 48);
     set(11, 130, 90); set(12, 70, 90); set(23, 118, 180); set(24, 82, 180);
-    set(13, 150, 130); set(15, 160, 170); set(25, 118, 250); set(27, 118, 320);
+    set(13, 150, 130); set(15, 160, 170); set(25, 118, 250); set(27, 118, 320); set(17, 162, 182); set(19, 164, 182); set(29, 116, 328); set(31, 126, 332);
     return { pts, look: null };
   };
   it('tells head, body, limbs and misses apart', () => {
     expect(zoneAt(body(), 100, 48)).toBe('head');
-    expect(zoneAt(body(), 100, 130)).toBe('torso');
-    expect(zoneAt(body(), 118, 290)).toBe('limb');
+    expect(zoneAt(body(), 100, 130)).toBe('chest');
+    expect(zoneAt(body(), 100, 165)).toBe('gut');
+    expect(zoneAt(body(), 142, 112)).toBe('arm');
+    expect(zoneAt(body(), 163, 180)).toBe('hand');
+    expect(zoneAt(body(), 118, 285)).toBe('leg');
+    expect(zoneAt(body(), 121, 330)).toBe('foot');
     expect(zoneAt(body(), 250, 130)).toBeNull();
   });
   it('estimates distance', () => { expect(metresAway(body(), 900)).toBeCloseTo(5, 0); });

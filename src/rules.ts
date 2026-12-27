@@ -1,7 +1,7 @@
 // The referee. Only the host's phone runs this; everyone else sends requests and draws the result.
 // No browser code in here, so it can be tested on its own.
 import {
-  ARMOR, ArmorId, damageAt, MEDKIT, PowerId, POWERS, RULES, WeaponId, WEAPONS, Zone,
+  ARMOR, ARMOR_KG, ArmorId, damageAt, LEVELS, MEDPACK, PACKS, PowerId, POWERS, RULES, WeaponId, WEAPONS, Zone, ZONE_ORDER, ZONES,
 } from './catalog';
 import { KINDS, THROW, THROWN, type Kind, type Vec, type Where } from './field';
 
@@ -30,6 +30,20 @@ export interface Player {
   powers: Partial<Record<PowerId, number>>;
   throws: Record<Kind, number>;
   nextThrowAt: number;
+  dead: boolean; // out of lives
+  bleed: number; // health lost each second
+  bledAt: number;
+  bledBy: string; // who gets the tag if it finishes them
+  hurtArm: boolean; // slower reloads, shakier aim
+  hurtLeg: boolean; // shakier aim on the move
+  packs: number; // med packs
+  patchUntil: number; // 0 = not using one
+  rig: number; // how many carry upgrades
+  streak: number; // hits in a row
+  bestStreak: number;
+  longest: number; // metres
+  zones: Record<Zone, number>; // where their shots landed
+  dryAt: number; // when they ran out of rounds and money
 }
 
 export interface Match {
@@ -49,18 +63,23 @@ export type Action =
   | { t: 'throw'; kind: Kind; yaw: number; launch: number } // both of these need positions, so the host's Field handles them
   | Where
   | { t: 'reload' }
+  | { t: 'patch' }
+  | { t: 'sell'; weapon: WeaponId }
   | { t: 'hold'; weapon: WeaponId }
   | { t: 'buy'; item: BuyId };
-export type BuyId = `gun:${WeaponId}` | `ammo:${WeaponId}` | `armor:${ArmorId}` | `power:${PowerId}` | 'medkit' | `throw:${Kind}`;
+export type BuyId = `gun:${WeaponId}` | `ammo:${WeaponId}` | `armor:${ArmorId}` | `power:${PowerId}` | 'medpack' | 'rig' | `throw:${Kind}`;
 
 export type GameEvent =
-  | { t: 'hit'; from: string; to: string; damage: number; zone: Zone; armor: boolean; out: boolean; weapon: WeaponId | Kind }
+  | { t: 'hit'; from: string; to: string; damage: number; zone: Zone; armor: boolean; out: boolean; weapon: WeaponId | Kind; points: number; streak: number; cause?: 'bleed' }
+  | { t: 'level'; id: string; level: number }
+  | { t: 'patched'; id: string }
+  | { t: 'found'; id: string; rounds: number }
   // yaw and pitch: which way it went. rel: where the shooter is, seen from each player.
   | { t: 'shot'; from: string; weapon: WeaponId; yaw?: number; pitch?: number; hit?: string[]; rel?: Record<string, Vec> }
   | { t: 'grenade'; n: number; kind: Kind; from: string; yaw: number; launch: number; rel: Record<string, Vec> }
   | { t: 'boom'; n: number; kind: Kind }
   | { t: 'flashed'; from: string; to: string; power: number }
-  | { t: 'back'; id: string }
+  | { t: 'back'; id: string; left: number }
   | { t: 'bought'; id: string; item: BuyId }
   | { t: 'refused'; id: string; why: string }
   | { t: 'start' }
@@ -74,7 +93,8 @@ function freshStats() {
   return {
     health: RULES.health, armor: 0, points: RULES.startPoints, score: 0, tags: 0, outs: 0, shots: 0, hits: 0,
     headshots: 0, guns: starterGuns(), held: 'pistol' as WeaponId, nextShotAt: 0, reloadUntil: 0, outUntil: 0,
-    safeUntil: 0, powers: {}, throws: Object.fromEntries(KINDS.map((k) => [k, THROWN[k].start])) as Record<Kind, number>, nextThrowAt: 0,
+    safeUntil: 0, dead: false, bleed: 0, bledAt: 0, bledBy: '', hurtArm: false, hurtLeg: false, packs: RULES.startPacks, patchUntil: 0, rig: 0,
+    streak: 0, bestStreak: 0, longest: 0, zones: Object.fromEntries(ZONE_ORDER.map((z) => [z, 0])) as Record<Zone, number>, dryAt: 0, powers: {}, throws: Object.fromEntries(KINDS.map((k) => [k, THROWN[k].start])) as Record<Kind, number>, nextThrowAt: 0,
   };
 }
 
@@ -117,7 +137,25 @@ export function start(m: Match, now: number): GameEvent[] {
 }
 
 export const powered = (p: Player, id: PowerId, now: number) => (p.powers[id] ?? 0) > now;
-export const reloadTime = (p: Player, now: number) => WEAPONS[p.held].reloadMs * (powered(p, 'rapid', now) ? 0.5 : 1);
+export const levelOf = (score: number) => LEVELS.filter((n) => score >= n).length;
+/** Everything they carry, in kilograms. */
+export function loadOf(p: Player): number {
+  let kg = p.armor * ARMOR_KG + p.packs * MEDPACK.kg;
+  for (const id of Object.keys(p.guns) as WeaponId[]) kg += WEAPONS[id].kg + (p.guns[id]!.mag + p.guns[id]!.reserve) * WEAPONS[id].roundKg;
+  for (const k of KINDS) kg += p.throws[k] * THROWN[k].kg;
+  return kg;
+}
+export const carryLimit = (p: Player) => RULES.carryKg + (levelOf(p.score) - 1) * RULES.levelKg + PACKS.slice(0, p.rig).reduce((n, k) => n + k.kg, 0);
+/** 0 until the load passes 70% of the limit, then up to 1. */
+export const burden = (p: Player) => Math.max(0, Math.min(1, (loadOf(p) / carryLimit(p) - 0.7) / 0.3));
+export const reloadTime = (p: Player, now: number) => WEAPONS[p.held].reloadMs * (powered(p, 'rapid', now) ? 0.5 : 1) * (p.hurtArm ? 1.3 : 1) * (1 + burden(p) * 0.2);
+/** Pays a player, and says so when it lifts them a level. */
+function pay(p: Player, points: number, events: GameEvent[]) {
+  const was = levelOf(p.score);
+  p.points += points; p.score += points;
+  const level = levelOf(p.score);
+  if (level > was) events.push({ t: 'level', id: p.id, level });
+}
 export const areEnemies = (a: Player, b: Player) => a.id !== b.id && (a.team === 0 || a.team !== b.team);
 
 function finishReload(p: Player) {
@@ -134,21 +172,51 @@ export function tick(m: Match, now: number): GameEvent[] {
   const out: GameEvent[] = [];
   if (m.phase !== 'live') return out;
   for (const p of Object.values(m.players)) {
+    if (p.dead) continue;
+    if (p.bleed && !p.outUntil) {
+      p.health -= (p.bleed * Math.max(0, now - p.bledAt)) / 1000;
+      p.bledAt = now;
+      if (p.health <= 0) {
+        const by = m.players[p.bledBy], events: GameEvent[] = [], earned = by && by.id !== p.id ? RULES.tagPoints : 0;
+        knockOut(p, now);
+        if (earned) { by.tags++; pay(by, earned, events); }
+        out.push({ t: 'hit', from: by?.id ?? p.id, to: p.id, damage: 0, zone: 'chest', armor: false, out: true, weapon: 'pistol', points: earned, streak: 0, cause: 'bleed' }, ...events);
+        continue;
+      }
+    }
+    if (p.patchUntil && now >= p.patchUntil) {
+      p.patchUntil = 0; p.bleed = 0; p.hurtArm = p.hurtLeg = false; p.packs--;
+      out.push({ t: 'patched', id: p.id });
+    }
     if (p.reloadUntil && now >= p.reloadUntil) finishReload(p);
     if (p.outUntil && now >= p.outUntil) {
       p.outUntil = 0;
       p.health = RULES.health;
       p.safeUntil = now + RULES.spawnShieldMs;
       // Nobody comes back without a way to shoot.
-      const pistol = p.guns.pistol!;
-      pistol.mag = WEAPONS.pistol.mag;
-      for (const k of KINDS) p.throws[k] = Math.max(p.throws[k], THROWN[k].start);
-      pistol.reserve = Math.max(pistol.reserve, WEAPONS.pistol.mag * 2);
-      out.push({ t: 'back', id: p.id });
+      p.guns.pistol!.mag = WEAPONS.pistol.mag;
+      p.packs = Math.max(p.packs, 1);
+      out.push({ t: 'back', id: p.id, left: RULES.lives - p.outs });
     }
+    // No rounds and no money would leave them stuck, so a few loose rounds turn up.
+    const dry = !p.outUntil && p.points < WEAPONS.pistol.ammoPrice && Object.values(p.guns).every((g) => g.mag + g.reserve <= 0);
+    if (!dry) p.dryAt = 0;
+    else if (!p.dryAt) p.dryAt = now;
+    else if (now - p.dryAt >= RULES.scrapMs) { p.guns.pistol!.reserve += RULES.scrapRounds; p.dryAt = 0; out.push({ t: 'found', id: p.id, rounds: RULES.scrapRounds }); }
   }
-  if (now >= m.endsAt) { m.phase = 'over'; out.push({ t: 'over' }); }
+  const all = Object.values(m.players), alive = all.filter((p) => !p.dead), sides = new Set(alive.map((p) => p.team || p.id));
+  const settled = sides.size <= 1 && all.some((p) => p.dead);
+  if (settled) for (const p of alive) pay(p, RULES.survivorPoints, out);
+  if (settled || now >= m.endsAt) { m.phase = 'over'; out.push({ t: 'over' }); }
   return out;
+}
+
+/** Out of health: lose a life, and everything that was wrong with you. */
+function knockOut(p: Player, now: number) {
+  p.health = 0; p.bleed = 0; p.hurtArm = p.hurtLeg = false; p.patchUntil = 0; p.reloadUntil = 0; p.powers = {}; p.streak = 0;
+  p.outs++;
+  p.dead = p.outs > RULES.lives;
+  p.outUntil = p.dead ? 1e15 : now + RULES.respawnMs;
 }
 
 export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
@@ -159,17 +227,29 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
   if (a.t === 'scan') { if (m.phase !== 'live' && m.players[a.id]) m.players[a.id].look = cleanLook(a.look); return []; }
   if (a.t === 'team') { if (m.phase === 'lobby' && m.mode === 'teams' && (a.team === 1 || a.team === 2)) p.team = a.team; return []; }
   if (m.phase !== 'live') return [];
+  if (p.dead) return [];
   if (a.t === 'buy') return buy(p, a.item, now, refuse);
+  if (a.t === 'sell') {
+    if (a.weapon === 'pistol' || !p.guns[a.weapon]) return [];
+    delete p.guns[a.weapon];
+    p.points += Math.floor(WEAPONS[a.weapon].price / 2);
+    if (p.held === a.weapon) { p.held = 'pistol'; p.reloadUntil = 0; }
+    return [];
+  }
   if (p.outUntil) return [];
+  if (a.t === 'patch') {
+    if (p.bleed && p.packs > 0 && !p.patchUntil) { p.patchUntil = now + MEDPACK.ms; p.reloadUntil = 0; }
+    return [];
+  }
 
   if (a.t === 'hold') {
-    if (p.guns[a.weapon]) { p.held = a.weapon; p.reloadUntil = 0; p.nextShotAt = Math.max(p.nextShotAt, now + 250); }
+    if (p.guns[a.weapon]) { p.held = a.weapon; p.reloadUntil = 0; p.patchUntil = 0; p.nextShotAt = Math.max(p.nextShotAt, now + 250); }
     return [];
   }
   const w = WEAPONS[p.held];
   const gun = p.guns[p.held]!;
   if (a.t === 'reload') {
-    if (!p.reloadUntil && gun.mag < w.mag && gun.reserve > 0) p.reloadUntil = now + reloadTime(p, now);
+    if (!p.reloadUntil && !p.patchUntil && gun.mag < w.mag && gun.reserve > 0) p.reloadUntil = now + reloadTime(p, now);
     return [];
   }
   if (a.t === 'fire') return fire(m, p, a, now);
@@ -181,7 +261,7 @@ function fire(m: Match, p: Player, a: Extract<Action, { t: 'fire' }>, now: numbe
   const gun = p.guns[p.held]!;
   const gap = 60000 / w.rpm;
   // Messages bunch up on the network, so allow a small burst but keep the average rate honest.
-  if (a.weapon !== p.held || p.reloadUntil || gun.mag <= 0 || now < p.nextShotAt - Math.max(120, gap * 1.5)) return [];
+  if (a.weapon !== p.held || p.reloadUntil || p.patchUntil || gun.mag <= 0 || now < p.nextShotAt - Math.max(120, gap * 1.5)) return [];
   p.nextShotAt = Math.max(p.nextShotAt, now) + gap;
   gun.mag--;
   p.shots++;
@@ -189,20 +269,26 @@ function fire(m: Match, p: Player, a: Extract<Action, { t: 'fire' }>, now: numbe
   const events: GameEvent[] = [{ t: 'shot', from: p.id, weapon: p.held }];
 
   const pellets = Array.isArray(a.pellets) ? a.pellets.slice(0, w.pellets) : [];
-  const byTarget = new Map<string, { raw: number; zone: Zone }>();
+  const byTarget = new Map<string, { raw: number; zone: Zone; metres: number }>();
   for (const pel of pellets) {
     const target = m.players[pel.targetId];
     if (!target || !target.online || target.outUntil || target.safeUntil > now || !areEnemies(p, target)) continue;
-    if (!['head', 'torso', 'limb'].includes(pel.zone)) continue;
+    if (!ZONE_ORDER.includes(pel.zone)) continue;
     const metres = Number.isFinite(pel.metres) ? Math.max(0, pel.metres) : 100;
-    const sum = byTarget.get(target.id) ?? { raw: 0, zone: pel.zone };
+    const sum = byTarget.get(target.id) ?? { raw: 0, zone: pel.zone, metres };
     sum.raw += damageAt(w, pel.zone, metres);
-    if (pel.zone === 'head' || (pel.zone === 'torso' && sum.zone === 'limb')) sum.zone = pel.zone;
+    if (ZONES[pel.zone].points > ZONES[sum.zone].points) sum.zone = pel.zone; // a spread of pellets counts as its best one
     byTarget.set(target.id, sum);
   }
-  if (byTarget.size) p.hits++;
+  if (!byTarget.size) { p.streak = 0; return events; }
+  p.hits++;
+  p.bestStreak = Math.max(p.bestStreak, ++p.streak);
 
-  for (const [targetId, { raw, zone }] of byTarget) events.push(hurt(p, m.players[targetId], raw, zone, p.held, now));
+  for (const [targetId, { raw, zone, metres }] of byTarget) {
+    p.zones[zone]++;
+    if (metres < 100) p.longest = Math.max(p.longest, metres);
+    events.push(...hurt(p, m.players[targetId], raw, zone, p.held, now));
+  }
   return events;
 }
 
@@ -213,6 +299,7 @@ export function useThrow(m: Match, id: string, kind: Kind, now: number): boolean
   p.throws[kind]--;
   p.nextThrowAt = now + 900;
   p.reloadUntil = 0;
+  p.patchUntil = 0;
   p.safeUntil = 0;
   return true;
 }
@@ -226,60 +313,76 @@ export function blast(m: Match, from: string, kind: Kind, near: { id: string; me
     const target = m.players[id];
     if (!target || !target.online || target.outUntil || target.safeUntil > now || metres >= k.radius) continue;
     if (id !== from && !areEnemies(p, target)) continue;
-    if (kind === 'flash') events.push({ t: 'flashed', from, to: id, power: 1 - (metres / k.radius) * 0.7 });
-    else events.push(hurt(p, target, kind === 'fire' ? k.damage : k.damage * (1 - metres / k.radius), 'torso', kind, now));
+    if (kind === 'flash') { events.push({ t: 'flashed', from, to: id, power: 1 - (metres / k.radius) * 0.7 }); if (id !== from) pay(p, 10, events); }
+    else events.push(...hurt(p, target, kind === 'fire' ? k.damage : k.damage * (1 - metres / k.radius), 'chest', kind, now));
   }
   return events;
 }
 
-function hurt(p: Player, target: Player, raw: number, zone: Zone, weapon: WeaponId | Kind, now: number): GameEvent {
-  const self = p.id === target.id;
-  let damage = raw * (powered(p, 'damage', now) ? 1.5 : 1) * (powered(target, 'shield', now) ? 0.5 : 1);
-  damage = Math.round(damage);
-  const soaked = Math.min(target.armor, Math.round(damage * RULES.armorAbsorb));
+function hurt(p: Player, target: Player, raw: number, zone: Zone, weapon: WeaponId | Kind, now: number): GameEvent[] {
+  const self = p.id === target.id, gun = weapon in WEAPONS ? WEAPONS[weapon as WeaponId] : null, z = ZONES[zone];
+  const damage = Math.round(raw * (powered(p, 'damage', now) ? 1.5 : 1) * (powered(target, 'shield', now) ? 0.5 : 1));
+  // A vest covers the chest and gut, nothing else.
+  const covered = zone === 'chest' || zone === 'gut', soaked = covered ? Math.min(target.armor, Math.round(damage * (gun?.soak ?? 0.6))) : 0;
   target.armor -= soaked;
   const dealt = Math.min(target.health, damage - soaked);
   target.health -= dealt;
   const isOut = target.health <= 0;
-  let earned = self ? 0 : (dealt + soaked) * RULES.pointsPerDamage;
+  // Good aim pays: by where it lands, and more for every hit in a row.
+  let earned = self ? 0 : gun ? Math.round(z.points * (1 + Math.min(RULES.streakMax, Math.max(0, p.streak - 1)) * RULES.streakStep)) : weapon === 'fire' ? 5 : 20;
   if (isOut) {
-    target.outs++;
-    target.outUntil = now + RULES.respawnMs;
-    target.reloadUntil = 0;
-    target.powers = {};
+    knockOut(target, now);
     if (!self) { p.tags++; earned += RULES.tagPoints; }
     if (zone === 'head') { p.headshots++; earned += RULES.headshotBonus; }
+  } else if (dealt > 0 && weapon !== 'fire') { // burns don't bleed
+    if (!target.bleed) target.bledAt = now;
+    target.bleed = Math.min(RULES.maxBleed, target.bleed + z.bleed * Math.max(0.4, Math.min(1.2, dealt / 25)));
+    target.bledBy = p.id;
+    if (zone === 'arm' || zone === 'hand') target.hurtArm = true;
+    if (zone === 'leg' || zone === 'foot') target.hurtLeg = true;
   }
-  p.points += earned;
-  p.score += earned;
-  return { t: 'hit', from: p.id, to: target.id, damage: dealt + soaked, zone, armor: soaked > 0, out: isOut, weapon };
+  const events: GameEvent[] = [{ t: 'hit', from: p.id, to: target.id, damage: dealt + soaked, zone, armor: soaked > 0, out: isOut, weapon, points: earned, streak: gun ? p.streak : 0 }];
+  pay(p, earned, events);
+  return events;
 }
 
-export function priceOf(item: BuyId): number {
+export function priceOf(item: BuyId, p?: Player): number {
+  if (item === 'rig') return PACKS[p?.rig ?? 0]?.price ?? Infinity;
   const [kind, id] = item.split(':');
   if (kind === 'gun') return WEAPONS[id as WeaponId]?.price ?? Infinity;
   if (kind === 'ammo') return WEAPONS[id as WeaponId]?.ammoPrice ?? Infinity;
   if (kind === 'armor') return ARMOR[id as ArmorId]?.price ?? Infinity;
   if (kind === 'power') return POWERS[id as PowerId]?.price ?? Infinity;
   if (kind === 'throw') return THROWN[id as Kind]?.price ?? Infinity;
-  return item === 'medkit' ? MEDKIT.price : Infinity;
+  return item === 'medpack' ? MEDPACK.price : Infinity;
+}
+
+/** What buying this adds to the load, in kilograms. */
+export function weightOf(item: BuyId, p: Player): number {
+  const [kind, id] = item.split(':'), w = WEAPONS[id as WeaponId];
+  if (kind === 'gun') return w.kg + (w.mag + w.reserve) * w.roundKg;
+  if (kind === 'ammo') return w.crate * w.roundKg;
+  if (kind === 'armor') return (ARMOR[id as ArmorId].amount - p.armor) * ARMOR_KG;
+  if (kind === 'throw') return THROWN[id as Kind].kg;
+  return item === 'medpack' ? MEDPACK.kg : 0;
 }
 
 /** Why this player can't buy the item right now, or null when they can. */
 export function cantBuy(p: Player, item: BuyId, now: number): string | null {
-  const price = priceOf(item);
+  if (p.dead) return 'Out';
+  if (item === 'rig' && p.rig >= PACKS.length) return 'Owned';
+  const price = priceOf(item, p);
   if (!Number.isFinite(price)) return 'Not for sale';
   const [kind, id] = item.split(':');
   if (kind === 'gun' && p.guns[id as WeaponId]) return 'Owned';
-  if (kind === 'ammo') {
-    const gun = p.guns[id as WeaponId];
-    if (!gun) return 'Buy the weapon first';
-    if (gun.reserve >= WEAPONS[id as WeaponId].maxReserve) return 'Ammo full';
-  }
+  if (kind === 'gun' && levelOf(p.score) < WEAPONS[id as WeaponId].level) return `Level ${WEAPONS[id as WeaponId].level}`;
+  if (kind === 'ammo' && !p.guns[id as WeaponId]) return 'Buy the weapon first';
   if (kind === 'armor' && p.armor >= ARMOR[id as ArmorId].amount) return 'Already wearing it';
   if (kind === 'power' && powered(p, id as PowerId, now)) return 'Active';
-  if (item === 'medkit' && (p.health >= RULES.health || p.outUntil)) return p.outUntil ? 'You are out' : 'Health full';
+  if (item === 'medpack' && p.packs >= MEDPACK.max) return 'Full';
   if (kind === 'throw' && p.throws[id as Kind] >= THROW.max) return 'Pockets full';
+  const over = loadOf(p) + weightOf(item, p) - carryLimit(p);
+  if (over > 0.001 && weightOf(item, p) > 0) return `${Math.max(0.1, over).toFixed(1)} kg over`;
   if (p.points < price) return `Need ${price - p.points} more`;
   return null;
 }
@@ -288,21 +391,22 @@ function buy(p: Player, item: BuyId, now: number, refuse: (why: string) => GameE
   if (typeof item !== 'string') return [];
   const why = cantBuy(p, item, now);
   if (why) return refuse(why);
-  p.points -= priceOf(item);
+  p.points -= priceOf(item, p);
   const [kind, id] = item.split(':');
   if (kind === 'gun') {
     const w = WEAPONS[id as WeaponId];
     p.guns[w.id] = { mag: w.mag, reserve: w.reserve };
     p.held = w.id;
     p.reloadUntil = 0;
+    p.patchUntil = 0;
   } else if (kind === 'ammo') {
     const w = WEAPONS[id as WeaponId];
-    const gun = p.guns[w.id]!;
-    gun.reserve = Math.min(w.maxReserve, gun.reserve + w.mag);
+    p.guns[w.id]!.reserve += w.crate;
   } else if (kind === 'armor') p.armor = Math.min(RULES.maxArmor, Math.max(p.armor, ARMOR[id as ArmorId].amount));
   else if (kind === 'power') p.powers[id as PowerId] = now + POWERS[id as PowerId].ms;
   else if (kind === 'throw') p.throws[id as Kind]++;
-  else p.health = Math.min(RULES.health, p.health + MEDKIT.amount);
+  else if (item === 'rig') p.rig++;
+  else p.packs++;
   return [{ t: 'bought', id: p.id, item }];
 }
 
