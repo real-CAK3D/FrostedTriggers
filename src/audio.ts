@@ -39,6 +39,10 @@ async function fetchClips() {
   } catch { /* the made-up sounds stay in use; the next tap tries again */ }
   fetching = false;
 }
+/** For the team radio, which makes its own sounds. */
+export const radioLine = () => (ctx ? { ctx, out, noise } : null);
+/** Turns the game down while you talk, so teammates hear you and not your phone. A click marks both ends. */
+export function talkOver(on: boolean) { if (!ctx) return; const t = ctx.currentTime; hiss(t, 0.05, 0.3, 'bandpass', 2200, 1500, 0.8); level.gain.setTargetAtTime(volume * 1.25 * (on ? 0.25 : 1), t + 0.05, 0.03); }
 export const soundsReady = () => !!pack;
 
 interface Play { vol?: number; at?: number; onPeak?: boolean; pan?: number; rate?: number; muffle?: number; handling?: boolean }

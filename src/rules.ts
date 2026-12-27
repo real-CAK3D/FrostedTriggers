@@ -3,11 +3,11 @@
 import {
   ARMOR, ARMOR_KG, ArmorId, damageAt, DUCK, LEVELS, BANDAGE, MAKE_MS, PACKS, PART_ORDER, type PartId, PARTS, PowerId, POWERS, FAIR, REVIVE, RULES, WeaponId, WEAPONS, Zone, ZONE, ZONE_ORDER, ZONES,
 } from './catalog';
-import { KINDS, THROW, THROWN, type Kind, type Cover, type Vec, type Wall, type Where } from './field';
+import { KINDS, THROW, THROWN, type Kind, type Cover, type Vec, type Wall, type Where, wallBetween } from './field';
 import type { Flight } from './flight';
 import type { Land } from './land';
 import { contents, type Placed } from './plan';
-import { fill, LOOT, newRing, placeCrate, reachOf, runRing, STAGES, type Crate, type Ring } from './loot';
+import { fill, LOOT, newRing, placeCrate, reachOf, runRing, STAGES, type Crate, type Ring, type Rounds } from './loot';
 
 export interface Ammo { mag: number; reserve: number }
 export interface Player {
@@ -123,7 +123,8 @@ export type Action =
   | { t: 'place'; yaw?: number; fresh?: boolean } // standing at the marked spot, which is the middle of the zone if there is one; the host's Field handles it
   | { t: 'wall'; do: 'corner' | 'stop' | 'undo' | 'clear' | 'set'; at?: Vec; low?: boolean; walls?: Wall[] } // host only, also handled there
   | { t: 'open'; crate: number }
-  | { t: 'take'; crate: number; item: BuyId }
+  | { t: 'take'; crate: number; item: BuyId; leave?: BuyId } // leave: what you put down in its place
+  | { t: 'drop'; item: BuyId; yaw?: number; at?: Vec } // at: practice only, where nobody is lined up
   | { t: 'duck'; on: boolean }
   | { t: 'sell'; weapon: WeaponId }
   | { t: 'hold'; weapon: WeaponId }
@@ -150,7 +151,8 @@ export type GameEvent =
   | { t: 'bought'; id: string; item: BuyId }
   | { t: 'refused'; id: string; why: string }
   | { t: 'opened'; id: string; crate: number; at: Vec }
-  | { t: 'took'; id: string; crate: number; item: BuyId }
+  | { t: 'took'; id: string; crate: number; item: BuyId; left?: BuyId }
+  | { t: 'dropped'; id: string; crate: number; item: BuyId }
   | { t: 'drop'; crate: number; at: Vec }
   | { t: 'ring'; stage: number; what: 'soon' | 'moving' }
   | { t: 'land'; land: Land | null }
@@ -232,7 +234,7 @@ export function addCrate(m: Match, now: number, drop: boolean, set?: Placed): Cr
 }
 function runLoot(m: Match, now: number, out: GameEvent[]) {
   m.crates = m.crates.filter((c) => !c.emptyAt || now - c.emptyAt < LOOT.clearMs);
-  const full = m.crates.filter((c) => !c.emptyAt).length, want = Math.max(Object.values(m.players).filter((p) => !p.dead).length + 2, ground.plan.filter((t) => t.kind !== 'drop').length);
+  const full = m.crates.filter((c) => !c.emptyAt && !c.pile).length, want = Math.max(Object.values(m.players).filter((p) => !p.dead).length + 2, ground.plan.filter((t) => t.kind !== 'drop').length);
   if (now >= m.nextCrate) { m.nextCrate = now + LOOT.aroundMs; if (full < want) addCrate(m, now, false); }
   if (now >= m.nextDrop) { m.nextDrop = now + LOOT.dropMs; const c = full < 14 && addCrate(m, now, true); if (c) out.push({ t: 'drop', crate: c.id, at: c.at }); }
 }
@@ -468,10 +470,24 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
     if (a.t === 'open') { if (c.openAt) return []; c.openAt = now; c.by = id; pay(p, 5, []); return [{ t: 'opened', id, crate: c.id, at: c.at }]; }
     const n = c.items.indexOf(a.item); if (n < 0) return refuse('Somebody else got it');
     if (!c.openAt || now - c.openAt < LOOT.liftMs) return [];
-    const why = cantTake(p, a.item, now); if (why) return refuse(why);
-    c.items.splice(n, 1); if (!c.items.length) c.emptyAt = now;
-    give(p, a.item, now);
-    return [{ t: 'took', id, crate: c.id, item: a.item }];
+    const rounds = c.left?.[a.item], why = cantTake(p, a.item, now, rounds), left = why && a.leave && a.leave !== a.item && canDrop(p, a.leave) ? a.leave : undefined;
+    if (why && (!left || cantTake(without(p, left), a.item, now, rounds))) return refuse(why);
+    c.items.splice(n, 1); if (c.left) delete c.left[a.item];
+    if (left) into(c, left, putDown(p, left));
+    if (!c.items.length) c.emptyAt = now;
+    give(p, a.item, now, rounds);
+    return [{ t: 'took', id, crate: c.id, item: a.item, ...(left ? { left } : {}) }];
+  }
+  if (a.t === 'drop') {
+    const s = m.spots[id], from = s ? ([s[0], s[1]] as Vec) : m.still && Array.isArray(a.at) && a.at.length === 2 && a.at.every((n) => Number.isFinite(n) && Math.abs(n) < 200) ? a.at : null;
+    if (!hasLoot(m) || !canDrop(p, a.item)) return []; if (!from) return refuse('Line up your phone first');
+    let c = m.crates.find((x) => !x.emptyAt && x.openAt > 0 && Math.hypot(x.at[0] - from[0], x.at[1] - from[1]) < LOOT.reach);
+    if (!c) {
+      if (m.crates.length >= 40) return refuse('Too much is lying around already');
+      const ahead: Vec = Number.isFinite(a.yaw) ? [from[0] - Math.sin(a.yaw!) * 0.8, from[1] + Math.cos(a.yaw!) * 0.8] : from, at = m.useWalls && wallBetween(m.walls, from, ahead) ? from : ahead;
+      c = { id: ++m.crateNo, at: [Math.round(at[0] * 100) / 100, Math.round(at[1] * 100) / 100], drop: false, items: [], openAt: now - LOOT.liftMs, by: id, landAt: 0, emptyAt: 0, pile: true }; m.crates.push(c);
+    }
+    into(c, a.item, putDown(p, a.item)); return [{ t: 'dropped', id, crate: c.id, item: a.item }];
   }
   if (a.t === 'make') {
     if (busy) return [];
@@ -639,15 +655,38 @@ export function cantBuy(p: Player, item: BuyId, now: number): string | null {
 }
 
 /** Why this player can't pick this up, or null. Found things need no level and no points, but they still weigh something. */
-export function cantTake(p: Player, item: BuyId, now: number): string | null {
+const LEAVES = ['frag', 'flash', 'fire'] as const;
+export const canDrop = (p: Player, item: BuyId) => { const [kind, id] = String(item).split(':'); return kind === 'gun' ? id !== 'pistol' && Object.hasOwn(p.guns, id) && !!p.guns[id as WeaponId] : kind === 'throw' ? LEAVES.includes(id as 'frag') && p.throws[id as Kind] > 0 : item === 'bandage' && p.bandages > 0; };
+/** Everything this player could put down for somebody else. The pistol stays with you. */
+export const dropsOf = (p: Player): BuyId[] => [...(Object.keys(p.guns) as WeaponId[]).map((g): BuyId => `gun:${g}`), ...LEAVES.map((k): BuyId => `throw:${k}`), 'bandage' as const].filter((i) => canDrop(p, i));
+function putDown(p: Player, item: BuyId): Rounds | undefined {
+  const [kind, id] = item.split(':');
+  if (kind === 'throw') { p.throws[id as Kind]--; return; } if (kind !== 'gun') { p.bandages--; return; }
+  const g = p.guns[id as WeaponId]!; delete p.guns[id as WeaponId]; if (p.held === id) { p.held = 'pistol'; p.reloadUntil = 0; } return { mag: g.mag, reserve: g.reserve };
+}
+/** Guns keep the rounds they were left with. Two of the same gun in one place become one with all the rounds. */
+function into(c: Crate, item: BuyId, rounds?: Rounds) {
+  if (!rounds) { c.items.push(item); return; }
+  const w = WEAPONS[item.split(':')[1] as WeaponId], had = c.items.includes(item) ? c.left?.[item] ?? { mag: w.mag, reserve: w.reserve } : null;
+  if (!had) c.items.push(item); c.left = { ...c.left, [item]: had ? { mag: had.mag, reserve: had.reserve + rounds.mag + rounds.reserve } : rounds };
+}
+const without = (p: Player, item: BuyId): Player => { const q = { ...p, guns: { ...p.guns }, throws: { ...p.throws } }; putDown(q, item); return q; };
+/** What you would put down to make room for this. Null when nothing you carry would help, or there is room already. */
+export function swapFor(p: Player, item: BuyId, now: number, rounds?: Rounds): BuyId | null {
+  const [kind, id] = item.split(':'); if (!cantTake(p, item, now, rounds)) return null;
+  const guns = (Object.keys(p.guns) as WeaponId[]).sort((a, b) => Number(b === p.held) - Number(a === p.held) || WEAPONS[b].kg - WEAPONS[a].kg).map((g): BuyId => `gun:${g}`);
+  const could: BuyId[] = kind === 'gun' && !p.guns[id as WeaponId] ? guns : kind === 'throw' && id !== 'fire' ? [id === 'frag' ? 'throw:flash' : 'throw:frag'] : [];
+  return could.find((x) => canDrop(p, x) && !cantTake(without(p, x), item, now, rounds)) ?? null;
+}
+export function cantTake(p: Player, item: BuyId, now: number, rounds?: Rounds): string | null {
   const [kind, id] = item.split(':'), have = kind === 'gun' && p.guns[id as WeaponId], w = WEAPONS[id as WeaponId];
   if (kind === 'ammo' && !p.guns[id as WeaponId]) return `You need the ${w.name}`;
   if (kind === 'armor' && p.armor >= ARMOR[id as ArmorId].amount) return 'Already wearing better';
   if (kind === 'power' && powered(p, id as PowerId, now)) return 'Already active';
   if (item === 'bandage' && p.bandages >= BANDAGE.max) return 'Bandages full';
-  if (kind === 'throw' && onBelt(p) >= THROW.belt) return 'Belt full';
+  if (kind === 'throw' && (id === 'fire' ? p.throws.fire >= THROW.made : onBelt(p) >= THROW.belt)) return id === 'fire' ? 'Molotovs full' : 'Belt full';
   if (kind === 'part' && p.parts[id as PartId] >= PARTS[id as PartId].max) return 'Full';
-  const kg = have ? w.crate * w.roundKg : weightOf(item, p), over = loadOf(p) + kg - carryLimit(p);
+  const kg = kind === 'gun' && rounds ? (have ? 0 : w.kg) + (rounds.mag + rounds.reserve) * w.roundKg : have ? w.crate * w.roundKg : weightOf(item, p), over = loadOf(p) + kg - carryLimit(p);
   return over > 0.001 && kg > 0 ? `${Math.max(0.1, over).toFixed(1)} kg too heavy` : null;
 }
 
@@ -659,12 +698,12 @@ function buy(p: Player, item: BuyId, now: number, refuse: (why: string) => GameE
   give(p, item, now);
   return [{ t: 'bought', id: p.id, item }];
 }
-function give(p: Player, item: BuyId, now: number) {
+function give(p: Player, item: BuyId, now: number, rounds?: Rounds) {
   const [kind, id] = item.split(':');
-  if (kind === 'gun' && p.guns[id as WeaponId]) p.guns[id as WeaponId]!.reserve += WEAPONS[id as WeaponId].crate; // already have one: its rounds
+  if (kind === 'gun' && p.guns[id as WeaponId]) p.guns[id as WeaponId]!.reserve += rounds ? rounds.mag + rounds.reserve : WEAPONS[id as WeaponId].crate; // already have one: its rounds
   else if (kind === 'gun') {
     const w = WEAPONS[id as WeaponId];
-    p.guns[w.id] = { mag: w.mag, reserve: w.reserve };
+    p.guns[w.id] = rounds ? { mag: rounds.mag, reserve: rounds.reserve } : { mag: w.mag, reserve: w.reserve };
     p.held = w.id;
     p.reloadUntil = 0;
     p.busyUntil = 0;

@@ -5,6 +5,7 @@ import type { Camera } from './camera';
 import { Effects, wallMesh, type Flip } from './effects';
 import { from as shifted, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, HIGH, place, whereAt, type Flight } from './flight';
+import { pictureOf } from './bag';
 import { buildCrate, dropCrate, type Box } from './crate3d';
 import { themeOf } from './map';
 import type { Crate, Ring } from './loot';
@@ -473,7 +474,8 @@ export class View {
     for (const [id, b] of this.crates) if (!all.some((c) => c.id === id)) { this.fx.spray(b.obj.position.clone().setY(0.2), 10, 1.6, [0.01, 0.03]); dropCrate(b); this.crates.delete(id); }
     for (const c of all) {
       let b = this.crates.get(c.id);
-      if (!b) { b = buildCrate(c.drop); b.obj.rotation.y = c.id * 2.4; this.fx.site.add(b.obj); this.crates.set(c.id, b); for (const it of c.items) { const [k, w] = it.split(':'), g = k === 'gun' && this.guns.get(w as WeaponId); if (g) { const o = g.root.clone(true); o.visible = true; o.position.set(0, 0.02, 0); o.rotation.set(0, Math.PI / 2, Math.PI / 2 - 0.35); o.traverse((x) => { if (x.name === 'reticle') x.visible = false; }); const f = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()); o.scale.multiplyScalar(Math.min(1, 0.74 / Math.max(f.x, 0.01))); o.name = it; b.goods.add(o); } } }
+      if (!b) { b = buildCrate(c.drop); b.obj.rotation.y = c.id * 2.4; this.fx.site.add(b.obj); this.crates.set(c.id, b); if (c.pile) { b.goods.position.y = 0.01; b.glow.position.y = 0; for (const o of b.obj.children) o.visible = o === b.goods || o === b.glow; } }
+      for (const it of c.items) if (!b.goods.children.some((o) => o.name === it)) this.addGood(b, it);
       const left = Math.max(0, c.landAt - now) / 1000, up = left * 1.6;
       b.obj.position.set(spot[0] + c.at[0], up, -(spot[1] + c.at[1]));
       if (left > 0) { b.obj.rotation.z = Math.sin(now / 700) * 0.07; b.obj.position.x += Math.sin(now / 1100) * up * 0.05; } else b.obj.rotation.z = 0;
@@ -483,6 +485,16 @@ export class View {
       b.glow.material.opacity = b.open * (c.emptyAt ? 0 : 0.3 + Math.sin(now / 260) * 0.07) * THREE.MathUtils.clamp((Math.hypot(b.obj.position.x - this.me[0], b.obj.position.z + this.me[1]) - 0.8) / 2, 0.12, 1);
       for (const g of b.goods.children) g.visible = c.items.includes(g.name as 'gun:smg');
     }
+  }
+  /** Shows one thing in a crate or on the ground: guns as they are, small things as a standing picture. */
+  private addGood(b: Box, it: string) {
+    const [k, w] = it.split(':'), g = k === 'gun' ? this.guns.get(w as WeaponId) : undefined, n = b.goods.children.length;
+    if (g) {
+      const o = g.root.clone(true); o.visible = true; o.position.set(0, 0.02, (n % 3) * 0.09 - 0.05); o.rotation.set(0, Math.PI / 2, Math.PI / 2 - 0.35); o.traverse((x) => { if (x.name === 'reticle') x.visible = false; });
+      const f = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()); o.scale.multiplyScalar(Math.min(1, 0.74 / Math.max(f.x, 0.01))); o.name = it; b.goods.add(o); return;
+    }
+    const src = pictureOf(it); if (!src) return;
+    const o = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.TextureLoader().load(src, (t) => { t.colorSpace = THREE.SRGBColorSpace; }), transparent: true, depthWrite: false })); o.scale.setScalar(0.17); o.center.set(0.5, 0.05); o.position.set(((n * 0.37) % 0.66) - 0.3, 0, ((n * 0.23) % 0.3) - 0.12); o.name = it; b.goods.add(o);
   }
   clearCrates() { for (const b of this.crates.values()) dropCrate(b); this.crates.clear(); }
   /** The wall of the closing circle. */

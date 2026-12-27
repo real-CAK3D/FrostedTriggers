@@ -19,7 +19,8 @@ import { AREAS, LOOT, placeCrate, reachOf, type Crate } from './loot';
 import { createMaker, ft } from './maker';
 import { danger, fetchLand, shapesFrom, type Land } from './land';
 import * as board from './board';
-import { cantTake, ground, hasLoot, livesOf, playReach } from './rules';
+import { Radio } from './radio';
+import { cantTake, dropsOf, swapFor, ground, hasLoot, livesOf, playReach } from './rules';
 import { along, from as shifted, len, THROW, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, fly, LOW } from './flight';
 import { plan, setupBody, setupHead, itemsLive, wallsLive, type Here, type Step } from './setup';
@@ -80,6 +81,7 @@ codeBox.value = (new URLSearchParams(location.search).get('join') ?? '').slice(0
 
 const handlers: Handlers = {
   pic: (p) => showPic(p),
+  voice: (from, b) => { if (!settings.radio) return; const s = session!, a = s.match.spots[s.me], q = s.match.players[from] && s.match.spots[from]; radio.hear(from, b, a && q ? len([a[0] - q[0], a[1] - q[1]]) / 60 : 0.3); },
   events: (e) => e.forEach(onEvent),
   changed: refresh,
   lost: (why) => { leaveMatch(); toast(why); },
@@ -139,7 +141,7 @@ function leaveMatch() {
   if (session?.match.phase === 'live') saveRecord(false);
   session?.close(); session = null; practice = false; scan = null;
   document.body.classList.remove('scanning'); $('scan').hidden = true;
-  step = null; testAt = 0; scan3d.clear(); maker.reset(); land = null; foes.length = 0; view.real.end(); motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
+  step = null; testAt = 0; scan3d.clear(); radio.close(); maker.reset(); land = null; foes.length = 0; view.real.end(); motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
   if (document.fullscreenElement) void document.exitFullscreen();
   held = 'pistol';
   show('home');
@@ -405,10 +407,10 @@ function drawLoot(s: Session, p: Player) {
   if (looting && near?.id !== looting) { // the nearest one changed, or you walked off
     const c = m.crates.find((x) => x.id === looting); if (!c || c.emptyAt || !near || p.outUntil) look(0);
   }
-  b.hidden = !near || !!looting; if (near) { b.textContent = near.openAt ? 'Look inside' : near.drop ? 'Open the supply crate' : 'Open the crate'; b.dataset.act = `crate:${near.id}`; }
+  b.hidden = !near || !!looting; if (near) { b.textContent = near.pile ? 'See what’s here' : near.openAt ? 'Look inside' : near.drop ? 'Open the supply crate' : 'Open the crate'; b.dataset.act = `crate:${near.id}`; }
   const c = looting ? m.crates.find((x) => x.id === looting) : null; if (!c?.openAt) return;
   const left = carryLimit(p) - loadOf(p);
-  put($('loot'), `<header><b>${c.drop ? 'Supply crate' : c.by && m.players[c.by]?.dead && m.goal === 'last' && c.items.length ? `${esc(m.players[c.by].name)}’s gear` : 'Crate'}</b><span>${left < 0.05 ? 'You can carry nothing more' : `Room for ${left.toFixed(1)} kg`}</span><button data-act="crateclose">Close</button></header><div>${c.items.map((it) => { const [name, info] = itemName(it), why = cantTake(p, it, s.now()); return `<button class="gear" data-act="take:${it}" ${why ? 'disabled' : ''}>${picOf(it)}<b>${name}</b><small>${why ?? info}</small></button>`; }).join('')}</div>`);
+  put($('loot'), `<header><b>${c.pile ? 'On the ground' : c.drop ? 'Supply crate' : c.by && m.players[c.by]?.dead && m.goal === 'last' && c.items.length ? `${esc(m.players[c.by].name)}’s gear` : 'Crate'}</b><span>${left < 0.05 ? 'You can carry nothing more' : `Room for ${left.toFixed(1)} kg`}</span><button data-act="crateclose">Close</button></header><div>${c.items.map((it) => { const [name, info] = itemName(it), rounds = c.left?.[it], why = cantTake(p, it, s.now(), rounds), swap = why ? swapFor(p, it, s.now(), rounds) : null, says = rounds && !why ? `${rounds.mag + rounds.reserve} rounds` : info; return `<button class="gear${swap ? ' trade' : ''}" data-act="take:${it}${swap ? `|${swap}` : ''}" ${why && !swap ? 'disabled' : ''}>${picOf(it)}<b>${name}</b><small>${swap ? `Swap for your ${itemName(swap)[0]}` : why ?? says}</small></button>`; }).join('')}</div>`);
 }
 function drawRing(s: Session) {
   const g = s.match.ring, box = $('goal'); if (!g) return;
@@ -593,6 +595,23 @@ function crouch() {
   crouched = low; duck(low);
 }
 
+// ---- Team radio ---------------------------------------------------------------------------------
+const radio = new Radio(() => { const r = $('radio'); r.setAttribute('aria-pressed', String(radio.state === 'talking')); r.textContent = radio.state === 'talking' ? 'Talking' : radio.state === 'waiting' ? 'Wait' : 'Radio'; onAir(); }, toast);
+function onAir() { const all = radio.heard.map((id) => session?.match.players[id]?.name).filter((n): n is string => !!n); $('onair').hidden = !all.length; put($('onair'), all.map(esc).join(', ')); }
+const canTalk = () => { const p = me(); return !!p && !p.dead && settings.radio && !practice && session!.match.mode === 'teams' && session!.match.phase === 'live'; };
+function talk(on: boolean) { if (!on) { radio.release(); return; } if (!canTalk()) return; sound.unlockAudio(); const s = session!; void radio.press((b) => { if (session === s) s.speak(b); }).then(() => { if (radio.state === 'talking') buzz(25); }); }
+$('radio').addEventListener('pointerdown', (e) => { $('radio').setPointerCapture(e.pointerId); talk(true); });
+for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) $('radio').addEventListener(t, () => talk(false));
+addEventListener('keyup', (e) => { if (e.key.toLowerCase() === 't') talk(false); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) radio.close(); });
+// Settings: hear yourself the way your team would.
+let said: Uint8Array[] = [];
+$('page').addEventListener('pointerdown', (e) => {
+  const b = e.target as HTMLElement; if (b.id !== 'radiotest' || radio.state !== 'off') return; b.setPointerCapture(e.pointerId); sound.unlockAudio(); said = []; b.textContent = 'Speak now';
+  const done = () => { b.textContent = 'Hold to talk'; radio.release(); }; b.addEventListener('pointerup', done, { once: true }); b.addEventListener('pointercancel', done, { once: true });
+  void radio.press((x) => { if (x) { if (said.length < 160) said.push(x); return; } const all = said; said = []; let i = 0; const next = () => { if (i < all.length) { radio.hear('test', all[i++], 0.35); setTimeout(next, 55); } else radio.hear('test', null, 0); }; setTimeout(next, 350); });
+});
+
 // ---- Bag, ammo pouch and belt. The match carries on while you look inside. ----------------------
 let bagOpen = false;
 function openBag(on: boolean) {
@@ -605,6 +624,7 @@ function drawBag() {
   const p = me(); if (!p) return;
   const b = bagParts(p, inHand), making = p.busyUntil > 0 && p.busy === 'make';
   put($('bagammo'), b.ammo); put($('bagbelt'), b.belt); put($('bagroll'), b.roll); put($('bagmake'), b.make);
+  const drops = hasLoot(session!.match) ? dropsOf(p) : []; $('bagdrop').hidden = !drops.length; put($('bagdrop').children[1] as HTMLElement, drops.map((it) => `<button data-act="drop:${it}">${itemName(it)[0]}</button>`).join(''));
   put($('bagstate'), `Health ${Math.ceil(p.health)}${p.bleed ? ', bleeding' : ''}`); $('bagstate').classList.toggle('bad', p.bleed > 0);
   $('making').style.transform = `scaleX(${making ? Math.min(1, 1 - (p.busyUntil - session!.now()) / MAKE_MS) : 0})`;
 }
@@ -651,7 +671,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && page) { openPage(null); return; }
   if (screenName !== 'play' || e.repeat || page) return;
   const k = e.key.toLowerCase();
-  if (k === 'g') { if (inHand) cook(); else openBag(true); } else if (k === 'f') grabNext(); else if (k === 'i') openBag(!bagOpen);
+  if (k === 'g') { if (inHand) cook(); else openBag(true); } else if (k === 'f') grabNext(); else if (k === 't') talk(true); else if (k === 'i') openBag(!bagOpen);
   const go = { w: 0, a: Math.PI / 2, s: Math.PI, d: -Math.PI / 2 }[k]; if (go !== undefined && !motion.live) motion.step(1, go);
   if (k === 'r') reload(); else if (k === 'h') dress(); else if (k === 'e') reviving(!reviveButton.hidden); else if (k === 'c') duck(settings.duck === 'hold' || !wantLow); else if (k === 'b') openShop(!shopOpen); else if (k === 'q') swap(); else if (k === 'escape') { openShop(false); openBag(false); }
   else if (/^[1-6]$/.test(k)) hold(WEAPON_ORDER[+k - 1]);
@@ -799,7 +819,8 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'found' && e.id === mine) { sound.switchSound(); notice(`You found ${e.rounds} loose rounds`); }
   else if (e.t === 'land') { land = e.land; ground.blocks = land ? land.homes.map((h) => h.p) : []; if (session?.host && !practice) ground.ok = land ? (p) => !!session?.match.indoor || !land || !danger(land, p) : undefined; if (mapOpen && session) drawMap(session); }
   else if (e.t === 'opened') { const at: Vec = [e.at[0] + zoneSpot[0] - motion.pos[0], e.at[1] + zoneSpot[1] - motion.pos[1]]; sound.crateSound(len(at)); if (e.id === mine) { look(e.crate); buzz([15, 40, 30]); } else feed(`${nameOf(e.id)} opened a crate`); }
-  else if (e.t === 'took') { const [name] = itemName(e.item); if (e.id === mine) { sound.chime(true); buzz(20); notice(`Took ${name}`); } else feed(`${nameOf(e.id)} took ${name}`); }
+  else if (e.t === 'took') { const [name] = itemName(e.item); if (e.id === mine) { sound.chime(true); buzz(20); notice(e.left ? `Took ${name}, left ${itemName(e.left)[0]}` : `Took ${name}`); } else feed(`${nameOf(e.id)} took ${name}`); }
+  else if (e.t === 'dropped') { const [name] = itemName(e.item); if (e.id === mine) { sound.bagSound(false); buzz(20); toast(`Put down ${name}`); if (inHand && !me()?.throws[inHand]) putBack(); } else if (session!.match.mode === 'teams' && nameOf(e.id) && session!.match.players[e.id]?.team === me()?.team) feed(`${nameOf(e.id)} put down ${name}`); }
   else if (e.t === 'drop') { sound.planeSound(); notice('Supplies are coming down. Check your map', 3200); buzz([30, 60, 30]); }
   else if (e.t === 'ring') { sound.dangerBeep(); notice(e.what === 'soon' ? 'The circle closes in 10 seconds' : 'The circle is closing', 2600); }
   else if (e.t === 'start') { placed = ''; look(0); foes.length = 0; film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
@@ -891,7 +912,7 @@ function hud(s: Session) {
   else put($('scoreline'), `Score ${p.score}<br>Tags ${p.tags}`);
   const level = levelOf(p.score), next = LEVELS[level];
   put($('standing'), `Level ${level}${next ? ` <small>${next - p.score} to go</small>` : ''}<br>${s.match.goal === 'last' ? `${Object.values(s.match.players).filter((q) => !q.dead).length} left` : p.outs >= RULES.lives ? 'Last life' : `Lives ${RULES.lives - p.outs}`}`);
-  $('shopbtn').hidden = s.match.goal === 'last';
+  $('shopbtn').hidden = s.match.goal === 'last'; $('radio').hidden = !canTalk(); if (radio.state !== 'off' && !canTalk()) talk(false);
   if (shopOpen) drawShop();
 }
 
@@ -979,7 +1000,8 @@ document.addEventListener('click', (e) => {
   if (a === 'area') s.direct((m) => { m.area = Number(arg); m.sized = true; });
   if (a === 'place3d') void loadPlace();
   if (a === 'crate') { const c = s.match.crates.find((x) => x.id === Number(arg)); sentWhere = 0; tellWhere(performance.now()); if (c?.openAt) look(c.id); else s.send({ t: 'open', crate: Number(arg) }); }
-  if (a === 'take' && looting) s.send({ t: 'take', crate: looting, item: arg as BuyId });
+  if (a === 'take' && looting) { const [item, leave] = arg.split('|') as BuyId[]; s.send({ t: 'take', crate: looting, item, ...(leave ? { leave } : {}) }); }
+  if (a === 'drop') { sentWhere = 0; tellWhere(performance.now()); s.send({ t: 'drop', item: arg as BuyId, yaw: motion.yaw, ...(practice ? { at: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]] as Vec } : {}) }); drawBag(); }
   if (a === 'crateclose') look(0);
   if (a === 'watch') watch(Number(arg));
   if (a === 'film') s.direct((m) => { m.film = arg === '1'; });
@@ -1095,5 +1117,5 @@ applySettings();
 showcase(0);
 show('home');
 view.run(frame);
-if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, ground, maker, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, ground, maker, radio, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');

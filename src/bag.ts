@@ -86,9 +86,10 @@ const SHAPES: Record<string, string> = {
   armor: '<path d="M7 3 9 6h6l2-3 3 2-1 6 1 9-4 1H8l-4-1 1-9-1-6Z"/><path d="M8 11h8M8 15h8" class="cut"/>',
   power: '<path d="M13 2 5 13h5l-1 9 9-12h-6Z"/>',
 };
+export const pictureOf = (item: string) => { const [kind, id] = item.split(':'); return pics[(kind === 'gun' ? item : kind === 'ammo' || kind === 'throw' || kind === 'part' ? id : kind) as Pic]; };
 /** A picture for anything that can be in a crate. */
 export function picOf(item: string): string {
-  const [kind, id] = item.split(':'), src = pics[(kind === 'gun' ? item : kind === 'ammo' || kind === 'throw' || kind === 'part' ? id : kind) as Pic];
+  const [kind] = item.split(':'), src = pictureOf(item);
   return src ? `<img src="${src}" alt="">` : `<svg viewBox="0 0 24 24" aria-hidden="true">${SHAPES[kind] ?? SHAPES.power}</svg>`;
 }
 const thing = (pic: Pic, name: string, info: string, act: string | null, on = false, count = 0) => {

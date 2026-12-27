@@ -4,12 +4,13 @@ import Peer, { type DataConnection } from 'peerjs';
 import { ZONE } from './catalog';
 import type { Land } from './land';
 import { MAX_PIC, picture, type Pic } from './film';
+import { voiceBytes } from './voice';
 import { Field, type Vec } from './field';
 import { CEILING, LOW } from './flight';
 import { act, blast, footsteps, join, leave, needsSpot, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
 
-type ToHost = { t: 'hello'; key: string; name: string } | { t: 'act'; a: Action } | { t: 'ping' } | { t: 'pic'; to: string; kind: Pic['kind']; n: number; of: number; jpg: ArrayBuffer };
-type ToPlayer = { t: 'welcome'; id: string } | { t: 'full' } | { t: 'bye' } | ({ t: 'pic' } & Pic) | { t: 'state'; m: Match; e: GameEvent[] };
+type ToHost = { t: 'hello'; key: string; name: string } | { t: 'act'; a: Action } | { t: 'ping' } | { t: 'pic'; to: string; kind: Pic['kind']; n: number; of: number; jpg: ArrayBuffer } | { t: 'voice'; b: Uint8Array | null };
+type ToPlayer = { t: 'welcome'; id: string } | { t: 'full' } | { t: 'bye' } | ({ t: 'pic' } & Pic) | { t: 'voice'; from: string; b: Uint8Array | null } | { t: 'state'; m: Match; e: GameEvent[] };
 
 const PREFIX = 'cak3dtag-v1-';
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ'; // no I, L or O: easy to misread
@@ -30,6 +31,8 @@ export interface Session {
   send(a: Action): void;
   /** Sends a small camera picture. `to` is the player just knocked out, or empty for whoever is watching this one. */
   show(to: string, kind: Pic['kind'], n: number, of: number, jpg: ArrayBuffer): void;
+  /** One packet of radio speech for your team. Null when you let go of the button. */
+  speak(b: Uint8Array | null): void;
   /** Host only: change the match directly, then tell everyone. */
   direct(change: (m: Match, now: number) => GameEvent[] | void): void;
   /** Host only: act for a practice drone, and say where it is. */
@@ -37,7 +40,7 @@ export interface Session {
   field?: Field;
   close(): void;
 }
-export interface Handlers { events(e: GameEvent[]): void; changed(): void; lost(why: string): void; pic(p: Pic): void }
+export interface Handlers { events(e: GameEvent[]): void; changed(): void; lost(why: string): void; pic(p: Pic): void; voice(from: string, b: Uint8Array | null): void }
 
 export function hostSession(name: string, h: Handlers, online: boolean): Promise<Session> {
   const m = newMatch();
@@ -69,6 +72,13 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
       if (!c?.open || (pic.kind === 'live' && (c.dataChannel?.bufferedAmount ?? 0) > MAX_PIC)) continue; // a slow connection skips pictures rather than falling behind
       c.send({ t: 'pic', ...pic } satisfies ToPlayer);
     }
+  };
+  // Radio speech goes to living and fallen teammates in a live match, straight through, and is never kept.
+  const spoke = new Map<string, { at: number; n: number }>();
+  const passVoice = (from: string, raw: unknown) => {
+    const p = m.players[from], b = raw === null ? null : voiceBytes(raw); if (!p || p.dead || m.mode !== 'teams' || m.phase !== 'live' || (raw !== null && !b)) return;
+    const s = spoke.get(from) ?? { at: now(), n: 0 }; if (now() - s.at > 1000) { s.at = now(); s.n = 0; } spoke.set(from, s); if (++s.n > 40) return;
+    for (const q of Object.values(m.players)) if (q.id !== from && q.team === p.team && q.online) { if (q.id === 'p1') h.voice(from, b); else { const c = links.get(q.id); if (c?.open) c.send({ t: 'voice', from, b } satisfies ToPlayer); } }
   };
   let land: Land | null = null; // too big to send with every update, so it goes once to each phone
   const apply = (e: GameEvent[]) => { for (const x of e) if (x.t === 'land') land = x.land;
@@ -150,6 +160,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     me: 'p1', code: '', host: true, match: m, now,
     send: (a) => handle('p1', a), as: handle, field,
     show: (to, kind, n, of, jpg) => passOn('p1', to, kind, n, of, jpg),
+    speak: (b) => passVoice('p1', b),
     direct: (f) => apply(f(m, now()) ?? []),
     close() {
       clearInterval(timer);
@@ -182,6 +193,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
         apply([]);
       } else if (msg?.t === 'act' && id && msg.a) handle(id, msg.a);
       else if (msg?.t === 'pic' && id) passOn(id, msg.to, msg.kind, msg.n, msg.of, msg.jpg);
+      else if (msg?.t === 'voice' && id) passVoice(id, msg.b ?? null);
     });
     c.on('close', () => { if (id && links.get(id) === c) { links.delete(id); heard.delete(id); leave(m, id); apply([]); } });
   };
@@ -216,6 +228,7 @@ export function joinSession(code: string, name: string, h: Handlers): Promise<Se
         if (!link?.open || (kind === 'live' && (link.dataChannel?.bufferedAmount ?? 0) > MAX_PIC)) return;
         link.send({ t: 'pic', to, kind, n, of, jpg } satisfies ToHost);
       },
+      speak(b) { if (link?.open && (link.dataChannel?.bufferedAmount ?? 0) < 60000) link.send({ t: 'voice', b } satisfies ToHost); },
       direct: () => {},
       close() { closed = true; clearTimeout(limit); clearInterval(pulse); peer.destroy(); },
     };
@@ -250,6 +263,7 @@ export function joinSession(code: string, name: string, h: Handlers): Promise<Se
         if (msg.t === 'full') giveUp('That match is full.');
         if (msg.t === 'welcome') session.me = msg.id;
         if (msg.t === 'pic') { const jpg = picture(msg.jpg); if (jpg) h.pic({ from: String(msg.from), kind: msg.kind, n: Number(msg.n), of: Math.min(40, Number(msg.of)), jpg }); }
+        if (msg.t === 'voice') { const b = msg.b ? voiceBytes(msg.b) : null; if (b || !msg.b) h.voice(String(msg.from), b); }
         if (msg.t === 'state' && session.me) {
           tries = 0;
           const old = session.match.players;

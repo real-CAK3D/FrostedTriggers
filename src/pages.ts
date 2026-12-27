@@ -10,6 +10,8 @@ const onOff = (k: keyof Settings) => pick(k, [['true', 'On'], ['false', 'Off']])
 const settingsPage = () => `
   <h3>Sound and touch</h3>
   ${row('Volume', '', `<input type="range" id="volume" min="0" max="100" step="5" value="${settings.volume}" aria-label="Volume">`)}
+  ${row('Team radio', 'Hear teammates, and hold Radio to talk to them. The microphone is only on while you talk', onOff('radio'))}
+  ${row('Try the radio', 'Hold, say something, let go and hear how you sound. Nothing is sent', '<button id="radiotest">Hold to talk</button>')}
   ${row('Vibration', 'iPhones do not allow it in the browser', onOff('buzz'))}
   <h3>Controls</h3>
   ${row('Duck button', 'Hold it down, or tap to go down and tap to get up', pick('duck', [['hold', 'Hold'], ['tap', 'Tap']]))}
@@ -63,6 +65,9 @@ const guide = () => `
   <p>It needs Chrome and Google Play Services for AR. Give it light, and point it at things with some detail. Blank walls and dark rooms make it lose track.</p>
   <h3>Crates</h3>
   <p>Walk up to a crate and open it. Everyone hears the lid and sees it open on their map. Anything you can’t carry stays inside for the next player, so choose fast. Found guns need no level, but they still weigh the same. Now and then a better crate comes down by parachute.</p>
+  <p>If it’s too heavy or your belt is full, you can swap: the button says what you would leave behind. To hand something to a teammate, open your bag and put it down. Guns keep the rounds they had.</p>
+  <h3>Team radio</h3>
+  <p>In team matches, hold Radio and talk. Only your team hears you, and there is more static the further away you are. Players who are out for good can listen but not talk. If phones close together squeal, use earphones.</p>
   <h3>Last one standing</h3>
   <p>One life, no shop. Everything comes from crates. A red circle closes in, and standing outside it costs health. White dashes on the map show where it stops next. Anyone knocked out for good leaves their gear behind.</p>
   <h3>Map and compass</h3>

@@ -4,7 +4,9 @@ import { WEAPONS, type WeaponId } from './catalog';
 import { len, side, wallBetween, type Vec, type Wall } from './field';
 import type { BuyId } from './rules';
 
-export interface Crate { id: number; at: Vec; drop: boolean; items: BuyId[]; openAt: number; by: string; landAt: number; emptyAt: number } // openAt, emptyAt: 0 = not yet. drop: came by parachute
+export interface Crate { id: number; at: Vec; drop: boolean; items: BuyId[]; openAt: number; by: string; landAt: number; emptyAt: number; pile?: boolean; left?: Partial<Record<BuyId, Rounds>> } // pile: put down by a player, no box. left: rounds in guns somebody left.
+export interface Rounds { mag: number; reserve: number }
+// openAt, emptyAt: 0 = not yet. drop: came by parachute
 export interface Ring { at: Vec; r: number; from: { at: Vec; r: number }; to: { at: Vec; r: number }; moveAt: number; endAt: number; stage: number }
 
 export const LOOT = {

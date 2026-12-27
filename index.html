@@ -53,7 +53,7 @@
 <section id="results" class="screen"></section>
 
 <div id="hud">
-  <div id="top"><div class="stack"><div id="scoreline"></div><div id="standing"></div><div id="eyes" hidden></div></div><div class="mid"><canvas id="compass" aria-hidden="true" hidden></canvas><div id="clock"></div><div id="goal" hidden><b></b><span></span><i></i></div></div><div class="stack east"><button id="minimap" data-act="map" aria-label="Open the map" hidden><canvas id="minicanvas"></canvas></button><div id="feed" aria-live="polite"></div></div></div>
+  <div id="top"><div class="stack"><div id="scoreline"></div><div id="standing"></div><div id="eyes" hidden></div></div><div class="mid"><canvas id="compass" aria-hidden="true" hidden></canvas><div id="clock"></div><div id="goal" hidden><b></b><span></span><i></i></div></div><div class="stack east"><button id="minimap" data-act="map" aria-label="Open the map" hidden><canvas id="minicanvas"></canvas></button><div id="onair" hidden></div><div id="feed" aria-live="polite"></div></div></div>
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="marker"><i></i><i></i><i></i><i></i></div>
   <div id="numbers"></div>
@@ -71,7 +71,7 @@
     <div class="bar health"><i></i><span></span></div>
     <button id="cratebtn" hidden></button>
     <button id="frag" hidden><b id="frags"></b></button>
-    <button id="bagbtn" data-act="bag">Bag</button>
+    <div class="pair"><button id="bagbtn" data-act="bag">Bag</button><button id="radio" aria-pressed="false" hidden>Radio</button></div>
     <button id="shopbtn" data-act="shop"><b id="points">0</b> Shop</button>
   </div>
   <div id="right">
@@ -90,6 +90,7 @@
   <div class="belt"><h3>Belt</h3><div id="bagbelt"></div></div>
   <div class="pouch"><h3>Ammo pouch</h3><div id="bagammo"></div></div>
   <div class="roll"><h3>Bag</h3><div id="bagroll"></div><div id="bagmake"></div><div class="progress"><i id="making"></i></div></div>
+  <div id="bagdrop" hidden><h3>Put down for someone else</h3><div class="chips"></div></div>
 </section>
 <section id="credits" hidden></section>
 <section id="shop" hidden></section>
