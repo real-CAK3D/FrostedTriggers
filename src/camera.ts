@@ -1,5 +1,6 @@
 // The rear camera, and finding people in it. Pictures are looked at on the phone and never sent anywhere.
 import { PoseLandmarker } from '@mediapipe/tasks-vision';
+import { Quaternion, Vector3 } from 'three';
 import loader from '../node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.js?url';
 import binary from '../node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.wasm?url';
 import { colourBins, shapeOf, type Body, type Pt } from './aim';
@@ -13,27 +14,34 @@ export class Camera {
   brightness = 0.6;
   detectorReady = false;
   detectMs = 0;
-  private seen: { bodies: Body[]; at: number }[] = [{ bodies: [], at: -1e9 }, { bodies: [], at: -1e9 }];
+  private seen: { bodies: Body[]; at: number; look?: Quaternion | null }[] = [{ bodies: [], at: -1e9 }, { bodies: [], at: -1e9 }];
   private pose: PoseLandmarker | null = null;
   private crop = document.createElement('canvas');
   private swatch = document.createElement('canvas');
   private turn = 0;
   private running = false;
 
+  /** Real AR has its own camera picture, so it stands in for the video. `focal` is a share of the picture's height. */
+  ar: { feed: HTMLCanvasElement; look: Quaternion; focal: () => number; upsideDown: () => void } | null = null;
+  /** Which way the phone points right now. */
+  facing: () => Quaternion | null = () => null;
+
   constructor(public video: HTMLVideoElement) { this.swatch.width = this.swatch.height = 12; }
 
-  get on() { return this.video.videoWidth > 0; }
+  get source(): HTMLVideoElement | HTMLCanvasElement { return this.ar?.feed ?? this.video; }
+  get width() { return this.ar ? this.ar.feed.width : this.video.videoWidth; }
+  get height() { return this.ar ? this.ar.feed.height : this.video.videoHeight; }
+  get on() { return this.width > 0; }
   /** Focal length in camera pixels. */
-  get focal() { return Math.max(this.video.videoWidth, this.video.videoHeight) * FOCAL; }
+  get focal() { return this.ar ? this.ar.focal() * this.height : Math.max(this.video.videoWidth, this.video.videoHeight) * FOCAL; }
   /** Screen pixels per camera pixel. The picture always fills the screen, whatever its shape. */
   get scale() {
-    const v = this.video;
-    return Math.max(innerWidth / (v.videoWidth || innerWidth), innerHeight / (v.videoHeight || innerHeight)) * this.zoom;
+    return Math.max(innerWidth / (this.width || innerWidth), innerHeight / (this.height || innerHeight)) * this.zoom;
   }
-  get screenFocal() { return this.on ? this.focal * this.scale : Math.max(innerWidth, innerHeight) * FOCAL * this.zoom; }
+  get screenFocal() { return this.ar ? this.ar.focal() * innerHeight * this.zoom : this.on ? this.focal * this.scale : Math.max(innerWidth, innerHeight) * FOCAL * this.zoom; }
 
   async open() {
-    if (this.on) return;
+    if (this.video.videoWidth) return;
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
     });
@@ -79,7 +87,7 @@ export class Camera {
   rest() { this.running = false; }
 
   private detect() {
-    const v = this.video, W = v.videoWidth, H = v.videoHeight;
+    const v = this.source, W = this.width, H = this.height, look = (this.ar?.look ?? this.facing())?.clone() ?? null;
     // Alternate between everything on screen and a close-up around the crosshair, which reaches further.
     // Someone near fills the close-up, and guessing at the parts outside it goes wrong, so skip it then.
     const near = Math.min(W, H, innerWidth / this.scale, innerHeight / this.scale) * 0.16;
@@ -100,7 +108,8 @@ export class Camera {
       const pts: Pt[] = lm.map((p) => ({ x: x + p.x * side.w, y: y + p.y * side.h, v: p.visibility ?? 1 }));
       return { pts, look: this.lookOf(pts) };
     }).filter((b) => shapeOf(b));
-    this.seen[slot] = { bodies, at: performance.now() };
+    this.seen[slot] = { bodies, at: performance.now(), look };
+    if (this.ar && slot === 0) this.rightWayUp(bodies.length > 0);
     if (this.turn % 12 === 0) {
       const d = this.patch(0, 0, W, H);
       let sum = 0;
@@ -109,14 +118,25 @@ export class Camera {
     }
   }
 
+  private standing = 0; private onHead = 0; private blank = 0;
+  /** With nobody in sight, look at the picture upside down now and then. If people keep turning up that way, it was the wrong way round. */
+  private rightWayUp(found: boolean) {
+    if (found) { this.standing++; this.onHead = 0; return; }
+    if (this.standing > 2 || ++this.blank % 5) return;
+    const c = this.crop, g = c.getContext('2d')!;
+    g.setTransform(1, 0, 0, -1, 0, c.height); g.drawImage(this.source, 0, 0, c.width, c.height); g.setTransform(1, 0, 0, 1, 0, 0);
+    const p = this.pose!.detect(c).landmarks[0], up = p && (p[11].visibility ?? 0) > 0.6 && (p[12].visibility ?? 0) > 0.6 && (p[11].y + p[12].y) / 2 < (p[23].y + p[24].y) / 2;
+    if (up && ++this.onHead >= 3) { this.onHead = 0; this.ar!.upsideDown(); }
+  }
+
   private patch(x: number, y: number, w: number, h: number): Uint8ClampedArray {
     const g = this.swatch.getContext('2d', { willReadFrequently: true })!;
-    g.drawImage(this.video, x, y, Math.max(1, w), Math.max(1, h), 0, 0, 12, 12);
+    g.drawImage(this.source, x, y, Math.max(1, w), Math.max(1, h), 0, 0, 12, 12);
     return g.getImageData(0, 0, 12, 12).data;
   }
 
   private lookOf(p: Pt[]): number[] | null {
-    const W = this.video.videoWidth, H = this.video.videoHeight;
+    const W = this.width, H = this.height;
     // The middle of an area between body points, kept inside the picture.
     const box = (ids: number[], inset: number) => {
       const xs = ids.map((i) => p[i].x), ys = ids.map((i) => p[i].y);
@@ -135,12 +155,18 @@ export class Camera {
   /** Bodies seen in the last moment; the close-up ones first because they are more exact. */
   bodies(maxAge = 350): Body[] {
     const now = performance.now();
-    return [this.seen[1], this.seen[0]].filter((s) => now - s.at < maxAge).flatMap((s) => s.bodies);
+    return [this.seen[1], this.seen[0]].filter((s) => now - s.at < maxAge).flatMap((s) => this.moved(s.bodies, s.look));
+  }
+  /** Finding people takes a moment, and the phone keeps turning meanwhile. This puts them where they are in the picture now. */
+  private moved(bodies: Body[], then?: Quaternion | null): Body[] {
+    const now = this.facing(); if (!then || !now || !bodies.length || then.angleTo(now) < 0.002) return bodies;
+    const turn = now.clone().invert().multiply(then), f = this.focal, W = this.width / 2, H = this.height / 2, v = new Vector3();
+    return bodies.map((b) => ({ look: b.look, pts: b.pts.map((p) => { v.set(p.x - W, H - p.y, -f).applyQuaternion(turn); const z = Math.max(1, -v.z); return { x: W + (v.x / z) * f, y: H - (v.y / z) * f, v: v.z < 0 ? p.v : 0 }; }) }));
   }
   toCamera(sx: number, sy: number) {
-    return { x: this.video.videoWidth / 2 + (sx - innerWidth / 2) / this.scale, y: this.video.videoHeight / 2 + (sy - innerHeight / 2) / this.scale };
+    return { x: this.width / 2 + (sx - innerWidth / 2) / this.scale, y: this.height / 2 + (sy - innerHeight / 2) / this.scale };
   }
   toScreen(p: { x: number; y: number }) {
-    return { x: innerWidth / 2 + (p.x - this.video.videoWidth / 2) * this.scale, y: innerHeight / 2 + (p.y - this.video.videoHeight / 2) * this.scale };
+    return { x: innerWidth / 2 + (p.x - this.width / 2) * this.scale, y: innerHeight / 2 + (p.y - this.height / 2) * this.scale };
   }
 }

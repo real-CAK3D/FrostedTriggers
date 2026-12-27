@@ -36,6 +36,7 @@ export class Effects {
   site = new THREE.Group();
   walls: Wall[] = [];
   indoor = false;
+  sees = false; // the phone measures real distances itself, so walls need no stand-ins to hide things
   few = false; // the battery saver: less of everything
   onThud: (at: THREE.Vector3, speed: number) => void = () => {};
   private sheets = new Map<string, THREE.Texture>();
@@ -68,7 +69,7 @@ export class Effects {
     this.walls = walls; this.indoor = indoor;
     this.solid.children.forEach((o) => (o as THREE.Mesh).geometry.dispose()); this.solid.clear();
     const m = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
-    for (const [a, b, h] of walls) { const o = wallMesh(a, b, h ?? (indoor ? CEILING : HIGH), m); o.renderOrder = -10; this.solid.add(o); }
+    if (!this.sees) for (const [a, b, h] of walls) { const o = wallMesh(a, b, h ?? (indoor ? CEILING : HIGH), m); o.renderOrder = -10; this.solid.add(o); }
   }
 
   flip(kind: 'boom' | 'fire', at: THREE.Vector3, size: number, o: Partial<Flip> = {}): Flip | null {

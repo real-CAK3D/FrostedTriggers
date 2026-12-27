@@ -206,3 +206,6 @@ body.watching #hud { background: var(--ink); } body.watching #film { inset: 0; }
 #setupbody .slim button { min-height: 44px; padding-block: 4px; }
 @media (max-height: 700px) { #setupbody { gap: 8px; padding-top: 10px; max-height: 60%; } #setupbody h2 { font-size: 24px; } #setupbody .beside { min-height: 64px; } #setupbody .plan { height: 64px; } #setupbody .big { min-height: 50px; } }
 @media (orientation: landscape) and (max-height: 620px) { #setupbody { left: auto; width: min(46%, 410px); top: 0; max-height: none; align-content: center; gap: 9px; padding-top: calc(var(--t) + 56px); } #setupbody h2 { font-size: 24px; } #setuphead { z-index: 1; background: none; } #setuphead nav { max-width: 46%; background: var(--plate); } #setuphead .close { margin-left: auto; } #setuphead b { visibility: hidden; } }
+
+/* Real AR: the phone shows the camera picture itself, behind everything. */
+body.ar { background: transparent; } html:has(body.ar) { background: transparent; } body.ar #video, body.ar #view { display: none; } body.ar[data-screen=lobby] #lobby, body.ar[data-screen=results] #results { background: rgba(19, 33, 42, .86); }

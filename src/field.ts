@@ -12,6 +12,7 @@ export interface Where {
   pos: Vec; // metres moved since then (GPS and steps combined)
   walked: number; // metres by footsteps alone since the page opened
   acc: number; // GPS accuracy in metres
+  fine?: boolean; // real AR tracking: right to within centimetres
   sees: { id: string; yaw: number; metres: number }[]; // players on camera right now
 }
 export type Kind = 'frag' | 'flash' | 'fire';
@@ -55,6 +56,7 @@ export class Field {
   walls: Wall[] = [];
   ceiling = 0; // metres, or 0 outdoors
   private count = 0;
+  private exact = new Set<string>();
 
   private who(id: string) {
     let p = this.people.get(id);
@@ -69,6 +71,7 @@ export class Field {
     p.home = Array.isArray(w.home) ? vec(w.home) : null;
     p.pos = vec(w.pos);
     p.acc = num(w.acc) || 999;
+    if (w.fine === true) this.exact.add(id); else this.exact.delete(id);
     this.follow(id);
     if (Array.isArray(w.sees)) for (const s of w.sees.slice(0, 8)) this.sight(id, s.id, num(s.yaw), num(s.metres, 200), now);
   }
@@ -91,6 +94,7 @@ export class Field {
     // Phones lined up at the same spot can count from there, which is closer than two GPS fixes and works indoors.
     const i = this.bodies.get(x), j = this.bodies.get(y), lined = i && j ? sub(j.at, i.at) : null;
     let v = lined ?? gps;
+    if (lined && this.exact.has(x) && this.exact.has(y)) return a < b ? lined : [-lined[0], -lined[1]]; // nothing beats two phones that both know where they are
     if (s && now - s.at < 20000) {
       const seen = add(s.v, sub(sub(q.pos, s.b), sub(p.pos, s.a)));
       // The camera is more exact, unless it is so far from the GPS that it probably mistook somebody.
@@ -130,6 +134,8 @@ export class Field {
   walked(id: string) { return this.walks.get(id)?.total ?? 0; }
   /** Where this phone is, from the marked spot. Null if it never marked it. */
   here(id: string): Vec | null { const at = this.marks.get(id); return at ? sub(this.who(id).pos, at) : null; }
+  /** Where this phone is from the marked spot, and how many metres that could be off. */
+  spot(id: string): [number, number, number] | null { const b = this.bodies.get(id); return b ? [Math.round(b.at[0] * 100) / 100, Math.round(b.at[1] * 100) / 100, this.exact.has(id) ? 0.35 : 2.5] : null; }
   /** GPS wanders a few metres, which would put someone hugging a wall on the wrong side of it. People can't walk through walls, so a step that would is slid along it instead. */
   private follow(id: string) {
     const raw = this.here(id), b = this.bodies.get(id);

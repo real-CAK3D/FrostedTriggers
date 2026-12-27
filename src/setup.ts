@@ -4,7 +4,7 @@ import type { Match } from './rules';
 
 export type Step = 'spot' | 'walls' | 'people' | 'test';
 export const STEPS: [Step, string][] = [['spot', 'Spot'], ['walls', 'Walls'], ['people', 'Players'], ['test', 'Test']];
-export interface Here { host: boolean; me: string; placed: boolean; at: Vec | null; you: Vec; yaw: number; low: boolean; tall: number; esc: (s: string) => string }
+export interface Here { host: boolean; me: string; placed: boolean; at: Vec | null; you: Vec; yaw: number; low: boolean; tall: number; ar: boolean; sees: boolean; guess: Wall[] | null; esc: (s: string) => string }
 
 /** A small plan of the marked walls, north up, with the shared spot as a dot and you as an arrow. */
 export function plan(walls: Wall[], you?: { at: Vec; yaw: number }, extra: Vec[] = []) {
@@ -14,7 +14,7 @@ export function plan(walls: Wall[], you?: { at: Vec; yaw: number }, extra: Vec[]
 const feet = (inches: number) => `${Math.floor(inches / 12)} ft ${inches % 12} in`;
 const act = (a: string, label: string, kind = '', off = false) => `<button class="${kind}" data-act="${a}" ${off ? 'disabled' : ''}>${label}</button>`;
 const two = (options: [string, string, boolean][]) => `<div class="pick" role="group">${options.map(([a, label, on]) => `<button data-act="${a}" aria-pressed="${on}">${label}</button>`).join('')}</div>`;
-const height = (h: Here) => `<div class="set"><div><strong>Your height</strong><small>${feet(h.tall)}. Used to measure distances on the floor</small></div><div class="pick"><button data-act="tall:-1" aria-label="Shorter">−</button><button data-act="tall:1" aria-label="Taller">+</button></div></div>`;
+const height = (h: Here) => h.ar ? '' : `<div class="set"><div><strong>Your height</strong><small>${feet(h.tall)}. Used to measure distances on the floor</small></div><div class="pick"><button data-act="tall:-1" aria-label="Shorter">−</button><button data-act="tall:1" aria-label="Taller">+</button></div></div>`;
 
 const steps: Record<Step, (m: Match, h: Here) => string> = {
   spot: (m, h) => !h.host ? (h.placed
@@ -24,10 +24,11 @@ const steps: Record<Step, (m: Match, h: Here) => string> = {
       : `<h2>Waiting for the host</h2><p>The host picks the spot first. Then you stand in the same place.</p>${height(h)}`)
     : h.placed
       ? `<h2>Spot marked</h2><p>Leave a shoe or a cone here, and remember what you aimed at. Everyone else needs both.</p>${act('setup:walls', 'Mark the walls', 'big')}${act('fresh', m.walls.length ? 'Move the spot and clear the walls' : 'Pick another spot', 'quiet')}`
-      : `<h2>${m.facing !== null && m.walls.length ? 'Go back to your spot' : 'Pick a spot'}</h2><p>${m.facing !== null && m.walls.length ? 'Stand where you stood before, aim at the same thing and tap. Your walls are still here.' : `Stand ${m.goal === 'zone' ? 'in the middle of the zone' : 'somewhere everyone can get to'}. Put the crosshair on something that won’t move, like a door handle, then tap.`}</p>${two([['indoor:1', 'Indoors', m.indoor], ['indoor:0', 'Outdoors', !m.indoor]])}${height(h)}${act('place', 'Mark my spot', 'big')}`,
+      : `<h2>${m.facing !== null && m.walls.length ? 'Go back to your spot' : 'Pick a spot'}</h2><p>${m.facing !== null && m.walls.length ? 'Stand where you stood before, aim at the same thing and tap. Your walls are still here.' : `Stand ${m.goal === 'zone' ? 'in the middle of the zone' : 'somewhere everyone can get to'}. Put the crosshair on something that won’t move, like a door handle${h.ar ? '. Further away is better' : ''}, then tap.`}</p>${two([['indoor:1', 'Indoors', m.indoor], ['indoor:0', 'Outdoors', !m.indoor]])}${height(h)}${act('place', 'Mark my spot', 'big')}`,
   walls: (m, h) => {
     if (!h.placed) return `<h2>Mark your spot first</h2><p>Walls are measured from it.</p>${act('setup:spot', 'Go to the spot', 'big')}`;
-    return `<div class="beside" id="setuplive"></div>
+    if (h.guess) return `<div class="beside" id="setuplive"></div><div class="row">${act('auto:use', h.guess.length ? `Use ${h.guess.length === 1 ? 'this wall' : `these ${h.guess.length} walls`}` : 'No walls yet', 'big', !h.guess.length)}${act('auto:stop', 'Cancel')}</div>`;
+    return `<div class="beside" id="setuplive"></div>${h.sees && !m.corner ? act('auto:start', 'Find the walls for me', m.walls.length ? 'quiet' : '') : ''}
     ${two([['low:0', 'Wall', !h.low], ['low:1', 'Low cover', h.low]])}
     <div class="row">${act('wall:corner', m.corner ? 'Add corner' : 'Start here', 'big')}${m.corner ? act('wall:stop', 'New wall') : m.walls.length ? act('setup:people', 'Done with walls') : ''}</div>
     ${m.walls.length || m.corner ? `<div class="row slim">${act('wall:undo', 'Undo', 'quiet')}${act('wall:clear', 'Clear all', 'quiet')}</div>` : ''}`;
@@ -43,6 +44,7 @@ export const setupHead = (m: Match, step: Step, host: boolean) => `${host ? `<na
 export const setupBody = (m: Match, step: Step, h: Here) => steps[step](m, h);
 /** The part of the walls step that changes as you point. Kept apart so the buttons stay put under your thumb. */
 export function wallsLive(m: Match, h: Here) {
+  if (h.guess) return `<div><h2>Finding walls</h2><p>Walk slowly round the room and point at each wall, floor to ceiling.</p></div>${plan(h.guess, { at: h.you, yaw: h.yaw })}`;
   const far = h.at ? len([h.at[0] - h.you[0], h.at[1] - h.you[1]]) : 0, long = h.at && m.corner ? len([h.at[0] - m.corner[0], h.at[1] - m.corner[1]]) : 0;
   return `<div><h2>${m.corner ? 'Next corner' : 'First corner'}</h2><p>${!h.at ? 'Aim lower, where the wall meets the floor.' : m.corner ? `${long.toFixed(1)} m long.` : `Aim where ${h.low ? 'the sofa, table or car' : 'the wall'} meets the floor. ${far.toFixed(1)} m away.`}</p></div>${plan(m.walls, { at: h.you, yaw: h.yaw }, m.corner ? [m.corner] : [])}`;
 }

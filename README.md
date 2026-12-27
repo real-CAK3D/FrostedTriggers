@@ -9,6 +9,7 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 - Frag grenades, flashbangs and molotovs. Hold the button, tilt to move the landing spot, let go to throw. Everyone near it sees it coming.
 - Incoming fire and grenades are drawn from where the other player really is.
 - Solo or team matches for up to 8 players, and practice against AR drones on your own.
+- Full AR on Android phones with Google Play Services for AR: the phone tracks its real position, sees distances, finds the floor and walls, and lets drones and players hide behind real things. Other phones use a simpler mode.
 
 ## How it works
 

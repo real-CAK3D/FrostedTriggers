@@ -90,12 +90,16 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
       const near = (p: Vec) => [...m.walls.flatMap(([q, w]) => [q, w]), ...(m.corner ? [m.corner] : [])].find((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.35);
       const raw = Array.isArray(a.at) && a.at.every((n) => Number.isFinite(n) && Math.abs(n) < 200) ? ([a.at[0], a.at[1]] as Vec) : field.here(id);
       const met = raw && near(raw), at = met || raw; // meets corners that are already there, so rooms close up
+      if (a.do === 'set' && Array.isArray(a.walls)) { // walls the host's phone found by itself
+        const ok = (p: unknown): p is Vec => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isFinite(n) && Math.abs(n) < 200);
+        m.walls = a.walls.filter((w) => Array.isArray(w) && ok(w[0]) && ok(w[1])).slice(0, 40).map((w) => (w[2] ? [w[0], w[1], LOW] : [w[0], w[1]])); m.corner = null;
+      }
       if (a.do === 'clear') { m.walls = []; m.corner = null; }
       else if (a.do === 'undo') { // back one tap, so marking can go on from the corner before
         if (!m.corner) m.walls.pop(); else m.corner = m.walls.at(-1)?.[1] === m.corner ? m.walls.pop()![0] : null;
       }
       else if (a.do === 'stop') m.corner = null;
-      else if (at) {
+      else if (a.do === 'corner' && at) {
         const far = !m.corner || Math.hypot(at[0] - m.corner[0], at[1] - m.corner[1]) >= 0.4;
         if (!far) { apply([{ t: 'refused', id, why: 'Point at the other end of the wall first' }]); return; }
         if (m.corner && m.walls.length < 40) m.walls.push(a.low ? [m.corner, at, LOW] : [m.corner, at]);
@@ -132,6 +136,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
       p.placed = metres !== null;
       p.inZone = m.goal === 'zone' && metres !== null && metres <= m.radius + (p.inZone ? ZONE.slack : 0); // a little slack, so the edge doesn't flicker
     }
+    m.spots = {}; for (const p of Object.values(m.players)) { const at = p.online && field.spot(p.id); if (at) m.spots[p.id] = at; }
     const e = tick(m, now());
     for (const p of Object.values(m.players)) if (p.helpUntil) e.push(...footsteps(m, p.id, field.walked(p.id), now()));
     if (e.length) apply(e);

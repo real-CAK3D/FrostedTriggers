@@ -22,15 +22,15 @@ export class Recorder {
   clear() { this.shots = []; }
   /** Call straight after drawing, so the weapon is still on the canvas. */
   grab(now: number, each?: (jpg: ArrayBuffer) => void) {
-    const v = this.camera.video;
-    if (this.busy || now - this.last < EVERY || !v.videoWidth || document.hidden) return;
+    const v = this.camera.source;
+    if (this.busy || now - this.last < EVERY || !this.camera.on || document.hidden) return;
     this.last = now;
     const k = LONG / Math.max(innerWidth, innerHeight), w = Math.round(innerWidth * k), h = Math.round(innerHeight * k), g = this.box.getContext('2d')!;
     if (this.box.width !== w || this.box.height !== h) { this.box.width = w; this.box.height = h; }
     const a = this.camera.toCamera(0, 0), b = this.camera.toCamera(innerWidth, innerHeight);
     g.fillStyle = '#10222c'; g.fillRect(0, 0, w, h);
     g.drawImage(v, a.x, a.y, b.x - a.x, b.y - a.y, 0, 0, w, h);
-    g.drawImage(this.over, 0, 0, w, h);
+    if (!this.camera.ar) g.drawImage(this.over, 0, 0, w, h); // real AR draws straight to the screen, so there is nothing to copy
     g.fillStyle = '#ff6a13'; g.fillRect(w / 2 - 7, h / 2 - 0.75, 14, 1.5); g.fillRect(w / 2 - 0.75, h / 2 - 7, 1.5, 14);
     this.busy = true;
     this.box.toBlob(async (blob) => {

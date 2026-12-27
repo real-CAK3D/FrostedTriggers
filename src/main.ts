@@ -12,8 +12,9 @@ import { PAGES, REAL, type PageId } from './pages';
 import { addToRecord, clearRecord, DRONES, set, settings } from './settings';
 import { ARMOR, BANDAGE, DUCK, FAIR, LEVELS, REVIVE, MAKE_MS, PACKS, PART_ORDER, PARTS, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId, type Zone, ZONE, ZONE_ORDER, ZONES } from './catalog';
 import { act, areEnemies, burden, cantBuy, carryLimit, heldBy, helperOf, join, levelOf, loadOf, mayWatch, needsSpot, onBelt, powered, priceOf, ranking, setMode, sideOf as teamOf, start, teamScores, zoneTarget, type BuyId, type GameEvent, type Pellet, type Player, weightOf } from './rules';
-import { identify, LOOK_SIZE, metresAway, shapeOf, zoneAt } from './aim';
-import { along, from as shifted, len, THROW, THROWN, type Kind, type Vec } from './field';
+import { identify, LOOK_SIZE, metresAway, mismatch, shapeOf, zoneAt, type Body } from './aim';
+import { RoomScan, type Spot } from './scan';
+import { along, from as shifted, len, THROW, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, fly, LOW } from './flight';
 import { plan, setupBody, setupHead, wallsLive, type Here, type Step } from './setup';
 import { Camera } from './camera';
@@ -80,9 +81,9 @@ const handlers: Handlers = {
 
 async function ready(needPeople: boolean): Promise<boolean> {
   sound.unlockAudio();
-  const asked = motion.ask(); // must start inside the tap
+  const real = settings.ar ? view.real.begin(needPeople) : null, asked = motion.ask(); // both must start inside the tap
   busy('Starting the camera');
-  try { await camera.open(); } catch {
+  if (await real) realCamera(); else try { await camera.open(); } catch {
     if (needPeople) { busy(null); toast('The camera is needed to play. Allow it in your browser settings, then try again.'); return false; }
     toast('No camera, so the background stays dark.');
   }
@@ -95,6 +96,17 @@ async function ready(needPeople: boolean): Promise<boolean> {
   return true;
 }
 
+/** Real AR is running: its tracking and its picture replace the motion sensors and the video. */
+function realCamera() {
+  const r = view.real; motion.untracked(); motion.compass = false; scan3d.clear(); standing = 0;
+  camera.ar = { feed: r.feed, look: r.feedLook, focal: () => r.projection.elements[5] / 2 || 1, upsideDown: () => { r.flip = !r.flip; } };
+}
+view.real.onEnd = () => {
+  camera.ar = null; motion.untracked(); view.resize(); applySettings();
+  if (screenName === 'home') return;
+  toast('Full AR stopped, so the simpler tracking takes over. Leave and come back in to turn it on again.');
+  camera.open().catch(() => {});
+};
 async function enter(open: () => Promise<Session>, people: boolean) {
   localStorage.setItem('tag-name', nameBox.value.trim());
   if (!(await ready(people))) return;
@@ -105,7 +117,7 @@ async function enter(open: () => Promise<Session>, people: boolean) {
   void (async () => { for (const w of WEAPON_ORDER) await view.load(w).catch(() => {}); await takePictures((w) => view.load(w)).catch(() => {}); refresh(); })();
   busy(null);
   try { wake = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
-  if (/Android/.test(navigator.userAgent)) document.documentElement.requestFullscreen?.().catch(() => {});
+  if (/Android/.test(navigator.userAgent) && !view.real.on) document.documentElement.requestFullscreen?.().catch(() => {});
   qr = session.host && session.code ? await QRCode.toDataURL(`${location.origin}${location.pathname}?join=${session.code}`, { margin: 2, width: 264, color: { dark: '#15160f', light: '#f3efe4' } }) : '';
   motion.useCompass = !practice;
   if (practice) { view.north = 0; motion.compass = false; startPractice(); }
@@ -121,7 +133,7 @@ function leaveMatch() {
   if (session?.match.phase === 'live') saveRecord(false);
   session?.close(); session = null; practice = false; scan = null;
   document.body.classList.remove('scanning'); $('scan').hidden = true;
-  step = null; testAt = 0; motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
+  step = null; testAt = 0; scan3d.clear(); view.real.end(); motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
   if (document.fullscreenElement) void document.exitFullscreen();
   held = 'pistol';
   show('home');
@@ -142,11 +154,15 @@ function openPage(id: PageId | null) {
   page = id; $('page').hidden = !id;
   if (id) { trigger = false; put($('pagebody'), PAGES[id].html()); $('pagetitle').textContent = PAGES[id].title; $('page').scrollTop = 0; }
 }
+/** About where a phone is held, from the player's height. */
+const eyeLevel = () => settings.tall * 0.0254 * 0.87;
 function applySettings() {
   const b = document.body;
   sound.setVolume(settings.volume / 100);
   wounds.amount = settings.blood; document.body.dataset.blood = settings.blood; if (settings.blood === 'off') wounds.clear();
-  view.steady = settings.soft; view.tall = settings.tall * 0.0254 * 0.87; // about eye level if (view.battery !== settings.battery) { view.battery = settings.battery; view.resize(); }
+  view.steady = settings.soft;
+  if (!view.real.on) view.tall = eyeLevel();
+  if (view.battery !== settings.battery) { view.battery = settings.battery; view.resize(); }
   b.classList.toggle('lefty', settings.hand === 'left'); b.classList.toggle('bigbuttons', settings.buttons === 'large'); b.classList.toggle('soft', settings.soft);
   b.dataset.sight = settings.sight; b.dataset.sightsize = settings.sightSize;
 }
@@ -167,7 +183,7 @@ addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer =
 addEventListener('appinstalled', () => { installer = null; $('install').hidden = true; });
 
 // ---- Practice: drones play by the same rules as people ---------------------------------------
-interface Drone { yaw: number; pitch: number; metres: number; phase: number; speed: number; shootAt: number }
+interface Drone { home: Vec; up: number; far: number; phase: number; speed: number; shootAt: number; hidden: number; moved: number }
 const drones = new Map<string, Drone>();
 function startPractice() {
   drones.clear(); view.clearDrones();
@@ -179,7 +195,7 @@ function startPractice() {
       const id = `drone${i}`;
       join(m, id, `Drone ${i + 1}`);
       m.players[id].team = 2;
-      drones.set(id, { yaw: base + (i - 1.5) * 0.55, pitch: 0.05 + i * 0.07, metres: 4 + i * 2, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + 6000 + i * 1500 });
+      drones.set(id, { home: along(base + (i - 1.5) * 0.55, view.real.on ? 2.6 + i * 0.5 : 4 + i * 2).map((v, k) => v + motion.pos[k]) as Vec, up: 1.45 + i * 0.25, far: view.real.on ? 3.4 + i * 0.4 : 4.6 + i * 2, hidden: 0, moved: now, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + 6000 + i * 1500 });
       view.addDrone(id, i % 2 ? 'fighter' : 'walker');
     }
     return start(m, now);
@@ -187,22 +203,29 @@ function startPractice() {
   // Practice puts the zone around you, so you can play it without walking.
   zoneSpot = along(motion.yaw, 1).map((v, i) => v + motion.pos[i]) as Vec;
   session!.field!.unmark();
-  if (settings.game === 'zone') for (const id of [session!.me, ...drones.keys()]) session!.field!.mark(id, zoneSpot);
+  for (const id of [session!.me, ...drones.keys()]) session!.field!.mark(id, zoneSpot);
 }
 function runDrones() {
   const s = session!, now = s.now(), t = now / 1000;
   for (const [id, d] of drones) {
     const p = s.match.players[id], v = view.drones.get(id);
     if (!v) continue;
-    const yaw = d.yaw + Math.sin(t * d.speed * 2 + d.phase) * 0.55 + Math.sin(t * d.speed * 0.7) * 0.4, pitch = d.pitch + Math.sin(t * d.speed * 3 + d.phase * 2) * 0.12;
-    v.pos.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(s.match.goal === 'zone' ? 6.5 + d.phase * 0.3 + 2.8 * Math.sin(t * 0.35 + d.phase) : d.metres + Math.sin(t * 0.5 + d.phase)); // in and out of the zone
+    const dt = Math.min(0.1, (now - d.moved) / 1000), wave = t * d.speed * 2 + d.phase; d.moved = now;
+    const behind = view.behindReal(v.pos) ?? false; d.hidden = behind ? d.hidden + dt : 0;
+    if (s.match.goal === 'zone') d.home = along(d.phase * 1.6 + Math.sin(wave) * 0.55, 5.2 + d.phase * 0.3 + 2.8 * Math.sin(t * 0.35 + d.phase)).map((n, k) => n + zoneSpot[k]) as Vec; // in and out of the zone
+    else { // hangs around in the real place: comes after you when you walk off, backs away when you crowd it
+      const away: Vec = [d.home[0] - motion.pos[0], d.home[1] - motion.pos[1]], far = len(away) || 0.1, go = far > d.far + 0.6 || (d.hidden > 1.5 && far > 1.9) ? -1.3 : far < 1.7 ? 1 : 0;
+      d.home = [d.home[0] + (away[0] / far) * go * dt, d.home[1] + (away[1] / far) * go * dt];
+    }
+    const sway = view.real.on ? 0.55 : 0.9;
+    v.pos.copy(view.place(d.home[0] - motion.pos[0] + Math.sin(wave) * sway, d.home[1] - motion.pos[1] + Math.cos(wave * 0.7) * sway * 0.6, d.up - view.tall + Math.sin(wave * 1.5) * 0.18));
     v.obj.visible = !p?.outUntil;
-    s.field?.report(id, { t: 'where', run: 0, walked: 0, home: null, pos: [v.pos.x + motion.pos[0], -v.pos.z + motion.pos[1]], acc: 1, sees: [] }, now);
+    s.field?.report(id, { t: 'where', run: 0, walked: 0, fine: true, home: null, pos: [v.pos.x + motion.pos[0], -v.pos.z + motion.pos[1]], acc: 1, sees: [] }, now);
     s.field?.sight(s.me, id, Math.atan2(-v.pos.x, -v.pos.z), Math.hypot(v.pos.x, v.pos.z), now);
     if (s.match.phase !== 'live' || !p || p.outUntil || now < d.shootAt) continue;
     d.shootAt = now + (4000 + Math.random() * 3500) * DRONES[settings.drones].wait;
     if (shopOpen || page || me()?.outUntil) continue;
-    const hit = Math.random() < DRONES[settings.drones].hit;
+    const hidden = behind || (view.real.hasDepth && scan3d.blocked([...motion.pos, view.tall], [motion.pos[0] + v.pos.x, motion.pos[1] - v.pos.z, v.pos.y + view.tall])), hit = !hidden && Math.random() < DRONES[settings.drones].hit; // real furniture is real cover
     view.beam(v.pos, hit);
     s.direct((m, n) => {
       m.players[id].guns.pistol!.mag = 5; // drones never run dry
@@ -232,7 +255,7 @@ function roomHere() {
 
 // ---- Setting up the room ------------------------------------------------------------------------
 let step: Step | null = null, lowCover = false, testAt = 0;
-function openSetup(to: Step | null) { step = to; view.showArc(null); if (!to) { view.fx.clear(); view.clearGrenades(); } if (session) { refresh(); $('setupbody').scrollTop = 0; } }
+function openSetup(to: Step | null) { step = to; guess = null; view.showArc(null); if (!to) { view.fx.clear(); view.clearGrenades(); } if (session) { refresh(); $('setupbody').scrollTop = 0; } }
 /** The spot on the floor under the crosshair, from the shared spot. Null when aiming too high to tell. */
 function pointedAt(): Vec | null {
   if (motion.pitch > -0.11) return null;
@@ -241,8 +264,8 @@ function pointedAt(): Vec | null {
 }
 /** Every frame: walls standing in the camera picture, the pin you are pointing with, the test throw. */
 function aimSetup(s: Session) {
-  const m = s.match, placed = !!me()?.placed, marking = step === 'walls' && placed && !scan, at = marking ? pointedAt() : null, real = (p: Vec): Vec => [p[0] + zoneSpot[0], p[1] + zoneSpot[1]];
-  view.setWalls(placed ? m.walls : [], zoneSpot, m.indoor, true);
+  const m = s.match, placed = !!me()?.placed, marking = step === 'walls' && placed && !scan && !guess, at = marking ? pointedAt() : null, real = (p: Vec): Vec => [p[0] + zoneSpot[0], p[1] + zoneSpot[1]];
+  view.setWalls(!placed ? [] : guess ?? m.walls, zoneSpot, m.indoor, true);
   view.preview(at && real(at), marking && m.corner ? real(m.corner) : null, lowCover ? LOW : undefined, m.indoor);
   view.showArc(step === 'test' && placed && !testAt && !scan ? fly('frag', motion.yaw, launchNow(), roomHere()) : null);
 }
@@ -251,12 +274,30 @@ function drawSetup(s: Session) {
   const m = s.match, placed = !!me()?.placed;
   if (!s.host) step = 'spot';
   put($('setuphead'), setupHead(m, step, s.host));
-  const h: Here = { host: s.host, me: s.me, placed, at: step === 'walls' && placed ? pointedAt() : null, you: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], yaw: motion.yaw, low: lowCover, tall: settings.tall, esc };
+  const h: Here = { host: s.host, me: s.me, placed, at: step === 'walls' && placed ? pointedAt() : null, you: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], yaw: motion.yaw, low: lowCover, tall: settings.tall, ar: view.real.on, sees: view.real.hasDepth, guess, esc };
   put($('setupbody'), setupBody(m, step, h));
   const live = document.getElementById('setuplive');
-  if (live) { put(live, wallsLive(m, h)); $('setupbody').querySelector<HTMLButtonElement>('[data-act="wall:corner"]')!.disabled = !h.at; }
-  $('reticle').hidden = step === 'people' || (step === 'spot' && placed);
+  if (live) { put(live, wallsLive(m, h)); const add = $('setupbody').querySelector<HTMLButtonElement>('[data-act="wall:corner"]'); if (add) add.disabled = !h.at; }
+  $('reticle').hidden = !!guess || step === 'people' || (step === 'spot' && placed);
 }
+// ---- Learning the real room -----------------------------------------------------------------------
+const scan3d = new RoomScan();
+let learnt = 0, reckoned = 0, guess: Wall[] | null = null; // walls the phone found, waiting for a yes
+function learn(now: number) {
+  const r = view.real; if (!r.hasDepth || !r.tracked || now - learnt < 140) return;
+  learnt = now;
+  const pts: Spot[] = [], nudge = Math.random() * 0.05; for (let y = 0; y < 18; y++) for (let x = 0; x < 11; x++) { const p = r.pointAt(0.04 + x * 0.09 + nudge * 0.3, 0.04 + y * 0.052 + nudge * 0.3); if (p) { const q = view.toSite(p); pts.push([q.x, -q.z, q.y]); } }
+  scan3d.add([...motion.pos, view.tall], pts);
+  if (guess && now - reckoned > 900) { reckoned = now; guess = wallsSeen(); }
+  const s = session;
+  if (s && practice && s.match.phase === 'live' && now - reckoned > 4000) { reckoned = now; const w = wallsSeen(); s.match.walls = w; s.match.useWalls = w.length > 0; } // practice grenades bounce off the real walls by themselves
+}
+const wallsSeen = () => shifted(scan3d.walls(), zoneSpot);
+function findWalls(what: string) {
+  if (what === 'use' && guess?.length) { session?.send({ t: 'wall', do: 'set', walls: guess }); toast(`${guess.length} walls added`); buzz(40); }
+  guess = what === 'start' ? wallsSeen() : null; refresh();
+}
+
 function testThrow() {
   if (testAt) return;
   const path = fly('frag', motion.yaw, launchNow(), roomHere()), mark = (testAt = performance.now());
@@ -279,10 +320,27 @@ function drawGoal(s: Session, p: Player) {
   put(box.children[1] as HTMLElement, p.inZone ? 'You are inside' : `<svg viewBox="0 0 24 24" style="transform:rotate(${turn}deg)"><path d="M12 2 20 21 12 16 4 21Z"/></svg>${Math.max(1, Math.round(far - m.radius))} m`);
   (box.children[2] as HTMLElement).style.transform = `scaleX(${z.taking ? Math.min(1, z.progress) : 0})`;
 }
+// ---- Who is that? Clothes, and where each lined-up phone says it is ----------------------------
+const middle = (b: Body) => { const t = shapeOf(b)!.torso; return { x: (t[0].x + t[2].x) / 2, y: (t[0].y + t[2].y) / 2 }; };
+/** Which way somebody in the picture is. */
+const bearing = (b: Body) => motion.yaw - Math.atan2(middle(b).x - camera.width / 2, camera.focal);
+/** How far away they are. Phones that measure distance do it better than guessing from size. */
+function farTo(b: Body) {
+  const guess = metresAway(b, camera.focal), at = middle(b), d = view.real.depthAt(at.x / (camera.width || 1), at.y / (camera.height || 1));
+  return d !== null && d > guess * 0.5 && d < guess * 1.8 ? d : guess;
+}
+function who(b: Body, others: Player[]) {
+  const s = session!, mine = me()?.placed ? s.match.spots[s.me] : undefined, seen = along(bearing(b), farTo(b));
+  const here: Vec = [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]];
+  return identify(b.look, others.map((p) => { const at = mine && s.match.spots[p.id]; return { id: p.id, look: p.look, off: at ? mismatch(seen, [at[0] - here[0], at[1] - here[1]], at[2] + mine[2]) : undefined }; }), others.length > 1);
+}
+/** Lined-up phones with real AR tell each other apart by position alone. */
+const exact = (s: Session) => Object.values(s.match.players).every((p) => (s.match.spots[p.id]?.[2] ?? 9) < 1);
+
 /** People this camera can see now, for finding a teammate on the ground. */
 function inView() {
   const s = session!, others = Object.values(s.match.players).filter((p) => p.id !== s.me && p.online), out: { id: string; metres: number }[] = [];
-  if (!practice) for (const b of camera.bodies(600)) { const id = identify(b.look, others, others.length > 1); if (id) out.push({ id, metres: metresAway(b, camera.focal) }); }
+  if (!practice) for (const b of camera.bodies(600)) { const id = who(b, others); if (id) out.push({ id, metres: farTo(b) }); }
   return out;
 }
 let holdingRevive = false, toldRevive = 0;
@@ -386,8 +444,8 @@ function findTarget(o: { x: number; y: number }): Pellet | null {
   for (const b of camera.bodies()) {
     const zone = zoneAt(b, at.x, at.y);
     if (!zone) continue;
-    const id = identify(b.look, others, others.length > 1);
-    if (id) return { targetId: id, zone, metres: metresAway(b, camera.focal) };
+    const id = who(b, others);
+    if (id) return { targetId: id, zone, metres: farTo(b) };
   }
   return null;
 }
@@ -408,13 +466,22 @@ function duck(on: boolean) {
     if (session.now() - p.upAt < DUCK.restMs) { notice('Catch your breath first', 900); return; }
     trigger = false; view.aiming = false; letGo(false); wentLow = now;
   }
-  wantLow = on; view.low = on; document.body.classList.toggle('ducked', on); $('duck').setAttribute('aria-pressed', String(on));
+  wantLow = on; view.low = on && !crouched; /* really crouching already lowers the picture */ document.body.classList.toggle('ducked', on); $('duck').setAttribute('aria-pressed', String(on));
   session?.send({ t: 'duck', on }); sound.duckSound(on); if (on) buzz(20);
 }
 const duckButton = $<HTMLButtonElement>('duck');
 duckButton.addEventListener('pointerdown', (e) => { if (settings.duck === 'tap') duck(!wantLow); else { duckButton.setPointerCapture(e.pointerId); duck(true); } });
 for (const k of ['pointerup', 'pointercancel']) duckButton.addEventListener(k, () => { if (settings.duck === 'hold') duck(false); });
 addEventListener('keyup', (e) => { if (e.key.toLowerCase() === 'c' && settings.duck === 'hold') duck(false); });
+
+/** Real AR knows how high the phone is, so getting down for real counts as ducking. */
+let standing = 0, crouched = false;
+function crouch() {
+  if (!view.real.on || !view.real.floorFound) { crouched = false; return; }
+  standing = Math.max(standing * 0.99995, Math.min(2.1, view.tall));
+  const low = view.tall < standing * (crouched ? 0.8 : 0.7); if (low === crouched) return;
+  crouched = low; duck(low);
+}
 
 // ---- Bag, ammo pouch and belt. The match carries on while you look inside. ----------------------
 let bagOpen = false;
@@ -525,10 +592,10 @@ function tellWhere(now: number) {
   sentWhere = now;
   const s = session, others = Object.values(s.match.players).filter((p) => p.id !== s.me && p.online), sees = [];
   if (!practice && s.match.phase === 'live') for (const b of camera.bodies(300)) {
-    const id = identify(b.look, others, others.length > 1), sh = shapeOf(b);
-    if (id && sh) sees.push({ id, yaw: motion.yaw - Math.atan2((sh.torso[0].x + sh.torso[2].x) / 2 - camera.video.videoWidth / 2, camera.focal), metres: metresAway(b, camera.focal) });
+    const id = who(b, others);
+    if (id) sees.push({ id, yaw: bearing(b), metres: farTo(b) });
   }
-  s.send({ t: 'where', run: motion.run, walked: motion.walked, home: motion.gps?.home ?? null, pos: motion.pos, acc: motion.gps?.acc ?? 999, sees });
+  s.send({ t: 'where', run: motion.run, walked: motion.walked, home: motion.gps?.home ?? null, pos: motion.pos, acc: motion.gps?.acc ?? 999, fine: motion.ar, sees });
 }
 
 /** Flashbang: a white screen that fades. Much weaker if you were facing away. */
@@ -638,7 +705,7 @@ function refresh() {
 
 function lobby(s: Session) {
   const m = s.match, all = Object.values(m.players), teams = m.mode === 'teams';
-  const needScan = all.length > 2 && all.some((p) => !p.look);
+  const needScan = all.length > 2 && all.some((p) => !p.look) && !exact(s);
   const zone = m.goal === 'zone', spot = needsSpot(m), unmarked = spot && all.some((p) => !p.placed), my = me();
   const uneven = teams && (!all.some((p) => p.team === 1) || !all.some((p) => p.team === 2));
   const why = all.length < 2 ? 'Waiting for another player' : uneven ? 'Each team needs a player' : needScan ? 'Scan every outfit first' : unmarked ? 'Everyone lines up their phone first' : '';
@@ -779,6 +846,7 @@ document.addEventListener('click', (e) => {
   if (a === 'tall') { set('tall', String(Math.max(40, Math.min(82, settings.tall + Number(arg))))); applySettings(); drawSetup(s); }
   if (a === 'testthrow') testThrow();
   if (a === 'wall') { sentWhere = 0; tellWhere(performance.now()); buzz(40); const at = arg === 'corner' ? pointedAt() : null; if (arg !== 'corner' || at) s.send({ t: 'wall', do: arg as 'corner', ...(at ? { at, low: lowCover } : {}) }); }
+  if (a === 'auto') findWalls(arg);
   if (a === 'watch') watch(Number(arg));
   if (a === 'film') s.direct((m) => { m.film = arg === '1'; });
   if (a === 'giveup') s.send({ t: 'giveup' });
@@ -805,11 +873,12 @@ document.addEventListener('click', (e) => {
 // ---- Every frame -----------------------------------------------------------------------------
 let slow = 0;
 function frame() {
-  requestAnimationFrame(frame);
-  const now = performance.now(), s = session;
+  const now = performance.now(), s = session, r = view.real;
+  if (r.on) { r.frame(eyeLevel()); motion.tracked(r.pos, r.look); view.tall = r.tall; view.fx.sees = r.hasDepth; }
   motion.frame();
   if (s && practice && drones.size) runDrones();
   if (s) { tellWhere(now); const near = view.runGrenades(motion.pos); if (screenName === 'play') warn(near, now); view.runPosts(motion.pos); }
+  if (r.on) learn(now);
   if (cooking && inHand) view.showArc(fly(inHand, motion.yaw, launchNow(), roomHere()), inHand);
   if (screenName === 'setup' && s) aimSetup(s);
   if (trigger) tryFire();
@@ -838,7 +907,7 @@ function everySoOften(s: Session) {
   const faint = !p.outUntil && p.health <= 30; document.body.classList.toggle('faint', faint);
   if (faint && performance.now() > beatAt) { beatAt = performance.now() + 560 + p.health * 14; sound.heartbeat(); }
   $('tense').style.opacity = String(Math.min(0.75, view.rattled * 0.6));
-  steadiness(p, performance.now()); hud(s); drawGoal(s, p); drawRevive(s, p); drawFilm(s, p);
+  crouch(); steadiness(p, performance.now()); hud(s); drawGoal(s, p); drawRevive(s, p); drawFilm(s, p);
   const left = Math.max(0, Math.ceil((s.match.endsAt - s.now()) / 1000));
   $('clock').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   const out = p.outUntil > 0; $('out').hidden = !out;
@@ -889,6 +958,6 @@ view.fx.onThud = (at, speed) => { const from = view.fx.site.localToWorld(at.clon
 applySettings();
 showcase(0);
 show('home');
-frame();
-if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds } });
+view.run(frame);
+if (import.meta.env.DEV) Object.assign(window, { tag: { camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, who, farTo } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');

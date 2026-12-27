@@ -81,6 +81,7 @@ export interface Match {
   indoor: boolean; // a ceiling, and no GPS
   facing: number | null; // the direction the host faced when marking the spot. Everyone else faces the same thing
   walls: Wall[];
+  spots: Record<string, [x: number, y: number, rough: number]>; // where lined-up phones are, from the shared spot
   corner: Vec | null; // the wall being marked goes on from here
   radius: number; // of the zone, in metres
   still: boolean; // practice: nobody is asked to walk anywhere
@@ -106,7 +107,7 @@ export type Action =
   | { t: 'pull' } // pulled the trigger while out
   | { t: 'watch'; id: string }
   | { t: 'place'; yaw?: number; fresh?: boolean } // standing at the marked spot, which is the middle of the zone if there is one; the host's Field handles it
-  | { t: 'wall'; do: 'corner' | 'stop' | 'undo' | 'clear'; at?: Vec; low?: boolean } // host only, also handled there
+  | { t: 'wall'; do: 'corner' | 'stop' | 'undo' | 'clear' | 'set'; at?: Vec; low?: boolean; walls?: Wall[] } // host only, also handled there
   | { t: 'duck'; on: boolean }
   | { t: 'sell'; weapon: WeaponId }
   | { t: 'hold'; weapon: WeaponId }
@@ -135,7 +136,7 @@ export type GameEvent =
   | { t: 'start' }
   | { t: 'over' };
 
-export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', useWalls: false, walls: [], corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
+export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
 
 const starterGuns = (): Player['guns'] => ({ pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } });
 

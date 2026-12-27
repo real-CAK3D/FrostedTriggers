@@ -23,6 +23,7 @@ const settingsPage = () => `
   ${row('Softer flashes', 'Flashbangs dim the screen instead of turning it white, and the picture shakes less', onOff('soft'))}
   ${row('Share my camera in matches', 'For the kill cam and for eliminated players who are watching. Small pictures go only to players in your match and are never saved', onOff('film'))}
   ${row('Battery saver', 'Draws at a lower resolution. Helps if the phone gets hot or slow', onOff('battery'))}
+  ${row('Full AR', 'On Android phones that support it, the phone tracks where it really is, so things stay put as you walk around. iPhones use the simpler mode', onOff('ar'))}
   <h3>Practice</h3>
   ${row('Drones', 'How often they fire and hit', pick('drones', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']]))}
   ${row('Game', 'Shoot all the drones, or hold a zone while they drift through it', pick('game', [['tags', 'Shoot drones'], ['zone', 'Hold the zone']]))}
@@ -55,6 +56,9 @@ const guide = () => `
   <p>The host opens Set up the room in the lobby. Stand on a spot, aim at something that won't move and tap. Then point at the bottom corners of each wall and tap those. The walls appear in the camera as you go.</p>
   <p>Every other player taps Line up my phone, stands on the same spot and aims at the same thing. The last step throws a test grenade so you can check it bounces where the wall really is.</p>
   <p>Grenades then bounce off your walls, and a wall between you and a blast keeps you safe. Low cover, like a sofa, only helps if you duck. Phones lose track slowly as you walk around, so line up again between matches.</p>
+  <h3>Full AR on Android</h3>
+  <p>Your browser asks before it starts. The phone then knows where it is in the room, how far away real things are and where the floor is. Drones hide behind your furniture, and you can hide behind it too. Crouch for real to duck. In a match, Set up the room can find the walls by itself, and lined-up phones know who is who by where they stand.</p>
+  <p>It needs Chrome and Google Play Services for AR. Give it light, and point it at things with some detail. Blank walls and dark rooms make it lose track.</p>
   <h3>Get better gear</h3>
   <p>Points buy ammo, armor, bandages and guns. Your score also raises your level, up to ${LEVELS.length}, which unlocks heavier weapons. Everything has a weight, so you can't carry it all.</p>
   <h3>Keep it on your phone</h3>

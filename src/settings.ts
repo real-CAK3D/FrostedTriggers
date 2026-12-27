@@ -4,7 +4,7 @@ const START = {
   volume: 80, buzz: true, tall: 67, // height in inches
   sight: 'white' as 'white' | 'green' | 'cyan' | 'orange', sightSize: 'normal' as 'small' | 'normal' | 'large',
   hand: 'right' as 'right' | 'left', buttons: 'normal' as 'normal' | 'large', duck: 'hold' as 'hold' | 'tap',
-  soft: false, battery: false, film: true, blood: 'full' as 'full' | 'light' | 'off',
+  soft: false, ar: true, battery: false, film: true, blood: 'full' as 'full' | 'light' | 'off',
   drones: 'normal' as keyof typeof DRONES, rules: 'standard' as 'standard' | 'realistic', game: 'tags' as 'tags' | 'zone',
 };
 export type Settings = typeof START;

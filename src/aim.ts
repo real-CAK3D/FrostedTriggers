@@ -121,13 +121,25 @@ export function similarity(a: number[], b: number[]): number {
   return legs === null ? top : top * 0.65 + legs * 0.35;
 }
 
-export interface Candidate { id: string; look: number[] | null }
+export interface Candidate { id: string; look: number[] | null; off?: number } // off: how badly their known position disagrees with this body, 1 = about as much as tracking usually is off
+/** How far a body in the picture is from where a player should be. Both in metres east and north; `rough` is how far off the tracking can be. */
+export function mismatch(seen: [number, number], known: [number, number], rough: number): number {
+  const far = Math.hypot(seen[0], seen[1]) || 0.1, ux = seen[0] / far, uy = seen[1] / far, dx = known[0] - seen[0], dy = known[1] - seen[1];
+  // Direction is exact in a camera, distance is a guess.
+  return Math.hypot((dx * -uy + dy * ux) / (rough + far * 0.05), (dx * ux + dy * uy) / (rough + far * 0.25));
+}
 /**
  * Who is this body? Null means "a bystander, or can't tell", and the shot counts as a miss.
  * `strict` is false for a two-player match, where the only other player is the likely answer.
  */
 export function identify(look: number[] | null, others: Candidate[], strict: boolean): string | null {
   if (!others.length) return null;
+  if (others.some((o) => o.off !== undefined)) {
+    // Clothes and position together: either can settle it when the other is unsure.
+    const all = others.map((o) => { const worn = look && o.look ? similarity(o.look, look) : null, near = o.off === undefined ? 0.45 : Math.exp(-(o.off ** 2) / 2); return { id: o.id, s: worn === null ? near : near * 0.55 + worn * 0.45, near }; }).sort((a, b) => b.s - a.s);
+    if (all[0].s < 0.5 || all[0].near < 0.08) return null; // right clothes in the wrong place is somebody else
+    return all.length > 1 && all[0].s - all[1].s < 0.08 ? null : all[0].id;
+  }
   if (!strict && others.length === 1 && (!others[0].look || !look)) return others[0].id;
   if (!look) return null;
   const scored = others.filter((o) => o.look).map((o) => ({ id: o.id, s: similarity(o.look!, look) })).sort((a, b) => b.s - a.s);

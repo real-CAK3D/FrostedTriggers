@@ -5,6 +5,7 @@ import type { Camera } from './camera';
 import { Effects, wallMesh, type Flip } from './effects';
 import { from as shifted, THROWN, type Kind, type Vec, type Wall } from './field';
 import { CEILING, HIGH, place, whereAt, type Flight } from './flight';
+import { Reality } from './real';
 import { buildDrone, type DroneKind, buildThrown, caseMaterial, loadGun, loadThrown, type Gun } from './guns3d';
 
 const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
@@ -61,12 +62,12 @@ class Room {
     };
     lamp(-3, 7, 1, 7, 2.4, 13, 0xfff4e6); lamp(8, 4, 2, 1.6, 6, 9, 0xe8f0ff); lamp(-9, 1.5, 3, 1.4, 7, 7, 0xffffff); lamp(1, 3, 9, 5, 1.2, 6, 0xffffff);
   }
-  update(video: HTMLVideoElement) {
+  update(video: CanvasImageSource, on: boolean) {
     const g = this.c.getContext('2d')!;
     const sky = g.createLinearGradient(0, 0, 0, 64);
     sky.addColorStop(0, '#8d9196'); sky.addColorStop(0.5, '#5b5c5c'); sky.addColorStop(1, '#262421');
     g.fillStyle = sky; g.fillRect(0, 0, 128, 64);
-    if (video.videoWidth) {
+    if (on) {
       g.globalAlpha = 0.8;
       // Mirrored copies side by side, so there is no seam.
       for (const x of [0, 64]) { g.save(); g.translate(x + 32, 0); g.drawImage(video, 0, 4, 32, 56); g.scale(-1, 1); g.drawImage(video, 0, 4, 32, 56); g.restore(); }
@@ -76,7 +77,7 @@ class Room {
   }
 }
 
-export interface DroneView { obj: THREE.Group; pos: THREE.Vector3; push: THREE.Vector3; pushing: THREE.Vector3; tilt: THREE.Vector3; shade: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> }
+export interface DroneView { obj: THREE.Group; pos: THREE.Vector3; push: THREE.Vector3; pushing: THREE.Vector3; tilt: THREE.Vector3; size: number; shade: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> }
 
 export class View {
   aiming = false;
@@ -108,6 +109,7 @@ export class View {
   fx = new Effects((at, size, life, grow, v, color, solid, glow = false) => this.puff(at, this.smoke, size, life, grow, glow, v, color, this.fx.site, solid));
   onBounce: (at: THREE.Vector3, speed: number, on: string, kind: Kind) => void = () => {};
   private r: THREE.WebGLRenderer;
+  real: Reality;
   private world = new THREE.Scene();
   private worldCam = new THREE.PerspectiveCamera(60, 1, 0.05, 100);
   private hands = new THREE.Scene();
@@ -136,6 +138,7 @@ export class View {
     this.r.autoClear = false;
     this.r.toneMapping = THREE.ACESFilmicToneMapping;
     this.pm = new THREE.PMREMGenerator(this.r);
+    this.real = new Reality(this.r); this.world.add(this.real.scope, this.real.hide);
     this.relight();
     this.keyLight.position.set(-0.6, 1.4, 0.8);
     this.world.add(new THREE.HemisphereLight(0xffffff, 0x555555, 1));
@@ -149,9 +152,11 @@ export class View {
     this.resize();
   }
 
+  /** Calls back for every picture. In real AR the phone's tracking sets the pace. */
+  run(each: () => void) { this.r.setAnimationLoop(each); }
   resize() {
-    this.r.setPixelRatio(this.battery ? 1 : Math.min(devicePixelRatio, 2));
-    this.r.setSize(innerWidth, innerHeight, false);
+    this.real.sharp = this.battery ? 0.6 : 1;
+    if (!this.r.xr.isPresenting) { this.r.setPixelRatio(this.battery ? 1 : Math.min(devicePixelRatio, 2)); this.r.setSize(innerWidth, innerHeight, false); }
     this.handsCam.aspect = this.worldCam.aspect = innerWidth / innerHeight;
     // Keep the weapon a sensible size on tall phones, open foldables and tablets alike.
     this.handsCam.fov = innerHeight > innerWidth ? 58 : 44;
@@ -193,7 +198,7 @@ export class View {
   /** Metal looks real when it reflects the place you are in, so the camera picture is wrapped around the weapon. */
   private relight() {
     this.relitAt = performance.now();
-    this.room.update(this.cam.video);
+    this.room.update(this.cam.source, this.cam.on);
     const next = this.pm.fromScene(this.room.scene, 0.015, 0.1, 50);
     this.world.environment = this.hands.environment = next.texture;
     this.env?.dispose();
@@ -258,24 +263,30 @@ export class View {
       if (!d.obj.visible) continue;
       const along = d.obj.position.dot(dir);
       if (along < 0 || (best && along > best.metres)) continue;
-      const point = dir.clone().multiplyScalar(along);
-      if (point.distanceTo(d.obj.position) > 0.46) continue;
+      const point = dir.clone().multiplyScalar(along), r = 0.46 * d.size;
+      if (point.distanceTo(d.obj.position) > r || this.behindReal(point)) continue;
       const lens = d.obj.getObjectByName('eye')!, eye = lens.getWorldPosition(new THREE.Vector3());
       const closest = dir.clone().multiplyScalar(eye.dot(dir)).distanceTo(eye);
-      best = { id, zone: closest < lens.userData.size ? 'head' : point.distanceTo(d.obj.position) > 0.31 ? 'arm' : point.y < d.obj.position.y - 0.04 ? 'gut' : 'chest', metres: along, point };
+      best = { id, zone: closest < lens.userData.size * d.size ? 'head' : point.distanceTo(d.obj.position) > 0.31 * d.size ? 'arm' : point.y < d.obj.position.y - 0.04 ? 'gut' : 'chest', metres: along, point };
     }
     return best;
   }
-  addDrone(id: string, kind: DroneKind): DroneView {
-    const d: DroneView = { obj: buildDrone(kind), pos: new THREE.Vector3(), push: new THREE.Vector3(), pushing: new THREE.Vector3(), tilt: new THREE.Vector3(), shade: this.fx.shadow() };
-    this.world.add(d.obj, d.shade);
+  /** Real AR: is this point behind something real? Null when it isn't in the picture. */
+  behindReal(p: THREE.Vector3): boolean | null {
+    if (!this.real.hasDepth) return null;
+    const q = this.real.spotOf(p), d = q && this.real.depthAt(q.x, q.y); return q && d != null ? d < q.ahead - 0.6 - q.ahead * 0.06 : null;
+  }
+  addDrone(id: string, kind: DroneKind, size = 1): DroneView {
+    const d: DroneView = { size, obj: buildDrone(kind), pos: new THREE.Vector3(), push: new THREE.Vector3(), pushing: new THREE.Vector3(), tilt: new THREE.Vector3(), shade: this.fx.shadow() };
+    d.obj.scale.setScalar(size); this.world.add(d.obj, d.shade);
     this.drones.set(id, d);
     return d;
   }
+  dropDrone(id: string) { const d = this.drones.get(id); if (!d) return; this.world.remove(d.obj, d.shade); d.shade.material.dispose(); this.drones.delete(id); }
   clearDrones() { this.drones.forEach((d) => { this.world.remove(d.obj, d.shade); d.shade.material.dispose(); }); this.drones.clear(); }
   /** From this view's own directions to the real place, and back. */
   toSite(p: THREE.Vector3) { return this.fx.site.worldToLocal(p.clone()); }
-  private turnToSite(d: THREE.Vector3) { return d.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), this.north); }
+  turnToSite(d: THREE.Vector3) { return d.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), this.north); }
   /** Knocks a drone back; it swings and steadies itself. */
   knock(id: string, way: THREE.Vector3, power: number) { const d = this.drones.get(id); if (!d) return; d.pushing.addScaledVector(way, power); d.tilt.add(new THREE.Vector3((Math.random() - 0.5) * power, 0, (Math.random() - 0.5) * power)); }
   hitSparks(at: THREE.Vector3) { const p = this.toSite(at); this.fx.flare(p, 16, 5, undefined, 0.6); this.fx.spray(p, 4, 2.5, [0.004, 0.014]); }
@@ -308,8 +319,19 @@ export class View {
   /** One of your rounds that missed. Returns how far it got. */
   strike(o: { x: number; y: number }, heavy: number) {
     this.site(); const hit = this.meets(new THREE.Vector3(0, this.worldCam.position.y, 0), new THREE.Vector3(Math.tan(o.x), Math.tan(o.y), -1).normalize().applyQuaternion(this.look), 45);
+    const real = this.surface(o);
+    if (real && real.metres < (hit?.metres ?? 99) + 0.5) { this.fx.impact(real.at, real.facing, heavy); return real.metres; }
     if (hit) this.fx.impact(hit.at, hit.facing, heavy);
     return hit?.metres ?? 45;
+  }
+  /** Real AR: the real thing at this angle, and which way its surface faces. */
+  private surface(o: { x: number; y: number }) {
+    const q = this.real.spotOf(new THREE.Vector3(Math.tan(o.x), Math.tan(o.y), -1).applyQuaternion(this.look)); if (!q) return null;
+    const p = this.real.pointAt(q.x, q.y), right = this.real.pointAt(q.x + 0.04, q.y), up = this.real.pointAt(q.x, q.y - 0.03); if (!p || p.length() > 9) return null;
+    let facing = p.clone().negate().normalize();
+    if (right && up && right.distanceTo(p) < 0.6 && up.distanceTo(p) < 0.6) { const n = right.sub(p).cross(up.sub(p)).normalize(); if (n.dot(facing) > 0.15) facing = n; }
+    facing = this.turnToSite(facing); if (facing.y > 0.75) facing.set(0, 1, 0); else if (Math.abs(facing.y) < 0.35) facing.setY(0).normalize();
+    return { metres: p.length(), at: this.toSite(p), facing };
   }
   /** Somebody else's round that missed. */
   stray(from: THREE.Vector3, way: THREE.Vector3) { this.site(); const hit = this.meets(from, way, 40); if (hit) this.fx.impact(hit.at, hit.facing, 0.5); }
@@ -513,14 +535,14 @@ export class View {
 
   frame() {
     const now = performance.now(), dt = Math.min(0.05, (now - this.last) / 1000);
-    this.last = now;
+    this.last = now; const ar = this.real.on;
     const g = this.guns.get(this.held), w = WEAPONS[this.held];
 
     // Aiming, recoil and settling back.
     const heft = WEAPONS[this.held].kg; // heavy guns come up slower
     const reloading = this.reload.ms > 0 && now - this.reload.from < this.reload.ms;
     this.aim += ((this.aiming && !reloading ? 1 : 0) - this.aim) * ease(16 / (1 + heft * 0.09), dt);
-    this.cam.zoom = 1 + (w.zoom - 1) * this.aim;
+    this.cam.zoom = 1 + (w.zoom - 1) * this.aim * (ar && !this.real.camera ? 0 : 1);
     this.back *= 1 - ease(13, dt); this.up *= 1 - ease(9, dt);
     this.kick *= 1 - ease(6, dt); this.kickX *= 1 - ease(6, dt);
     if (this.lowered) this.raise = Math.min(1, this.raise + dt * 5); else this.raise *= 1 - ease(10 / (1 + heft * 0.09), dt);
@@ -628,7 +650,7 @@ export class View {
       // Knocked back by hits and blasts, then pulled home as if on a spring.
       d.pushing.addScaledVector(d.push, -26 * dt).multiplyScalar(1 - Math.min(1, 3.4 * dt)); d.push.addScaledVector(d.pushing, dt); d.tilt.multiplyScalar(1 - Math.min(1, 2.6 * dt));
       d.obj.position.copy(d.pos).add(d.push); d.obj.position.y = Math.max(0.35 - this.tall, d.obj.position.y); d.obj.lookAt(0, 0, 0); d.obj.rotateX(d.tilt.x * 0.4 * Math.sin(now / 70)); d.obj.rotateZ(d.tilt.z * 0.4 * Math.cos(now / 80));
-      const up = d.obj.position.y + this.tall; d.shade.visible = d.obj.visible; d.shade.position.set(d.obj.position.x, 0.02 - this.tall, d.obj.position.z); d.shade.scale.setScalar(0.8 + up * 0.3); d.shade.material.opacity = 0.65 / (1 + up * 0.7);
+      const up = d.obj.position.y + this.tall; d.shade.visible = d.obj.visible; d.shade.position.set(d.obj.position.x, 0.02 - this.tall, d.obj.position.z); d.shade.scale.setScalar((0.8 + up * 0.3) * d.size); d.shade.material.opacity = 0.65 / (1 + up * 0.7);
       d.obj.traverse((o) => { if (o.name.startsWith('blade')) o.rotateY(38 * dt); });
     }
 
@@ -639,7 +661,7 @@ export class View {
       this.holder.position.x += j(); this.holder.position.y += j();
     }
     this.worldCam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(innerHeight / 2 / this.cam.screenFocal));
-    this.worldCam.updateProjectionMatrix();
+    if (ar) this.real.aim(this.worldCam, this.cam.zoom); else this.worldCam.updateProjectionMatrix();
     this.r.clear();
     this.r.render(this.world, this.worldCam);
     if (this.cam.on && now - this.relitAt > (this.battery ? 9000 : 2500)) this.relight();
@@ -650,6 +672,8 @@ export class View {
 /** Follows how the phone is held and turned. On a computer, the mouse does the job. */
 export class Motion {
   live = false;
+  ar = false; // real tracking is in charge: no counting steps
+  private arAt: THREE.Vector3 | null = null; private strideAt: Vec = [0, 0];
   private target = new THREE.Quaternion();
   compass = false; // true once we know which way north is
   useCompass = true; // practice doesn't need it
@@ -668,7 +692,7 @@ export class Motion {
     this.raw = offset; offset += this.bias;
     // Compasses jitter, so ease towards each reading.
     const d = Math.atan2(Math.sin(offset - this.view.north), Math.cos(offset - this.view.north));
-    this.view.north += this.compass ? d * (this.fixed ? 0.003 : 0.04) : d; // once lined up, the compass only stops slow drift
+    this.view.north += this.compass ? d * (this.fixed ? (this.ar ? 0 : 0.003) : this.ar ? 0.01 : 0.04) : d; // once lined up, the compass only stops slow drift
     this.compass = true;
   }
   /** Direction faced, measured from north. */
@@ -688,15 +712,31 @@ export class Motion {
       if (!this.gps) { this.gps = { home: [la - this.pos[1] / 111320, lo - this.pos[0] / (111320 * Math.cos((la * Math.PI) / 180))], acc }; done(true); return; }
       this.gps.acc = acc;
       if (acc > 30 || this.indoors) return;
+      if (this.ar) { // the tracking is far better than GPS, so GPS only corrects where on Earth it all started
+        const k = 0.1 * Math.min(1, 8 / acc); this.gps.home = [this.gps.home[0] + (la - this.pos[1] / 111320 - this.gps.home[0]) * k, this.gps.home[1] + (lo - this.pos[0] / (111320 * Math.cos((la * Math.PI) / 180)) - this.gps.home[1]) * k]; return;
+      }
       const n = (la - this.gps.home[0]) * 111320, e = (lo - this.gps.home[1]) * 111320 * Math.cos((la * Math.PI) / 180), k = 0.2 * Math.min(1, 8 / acc);
       this.pos = [this.pos[0] + (e - this.pos[0]) * k, this.pos[1] + (n - this.pos[1]) * k];
     }, (e) => { if (e.code === 1) { this.watching = false; done(false); } }, { enableHighAccuracy: true, maximumAge: 500 });
   }
 
+  /** Real AR says exactly where the phone is. `at` is in its own directions, which `north` turns into shared ones. */
+  tracked(at: THREE.Vector3, look: THREE.Quaternion) {
+    this.target.copy(look); this.live = true;
+    if (this.arAt) {
+      const dx = at.x - this.arAt.x, dy = -(at.z - this.arAt.z), n = this.view.north, c = Math.cos(n), s = Math.sin(n);
+      this.pos = [this.pos[0] + dx * c - dy * s, this.pos[1] + dx * s + dy * c];
+      const far = Math.hypot(this.pos[0] - this.strideAt[0], this.pos[1] - this.strideAt[1]); if (far > 0.35) { this.walked += Math.min(far, 2); this.strideAt = [...this.pos]; }
+    } else this.strideAt = [...this.pos];
+    this.arAt = (this.arAt ?? new THREE.Vector3()).copy(at); this.ar = true;
+  }
+  untracked() { this.ar = false; this.arAt = null; this.live = false; }
+
   constructor(private view: View) {
     // Steps: each footfall is a bump in the motion sensor. Quick ones are running.
     let calm = 9.8, lastStep = 0, high = false;
     addEventListener('devicemotion', (m) => {
+      if (this.ar) return;
       const a = m.accelerationIncludingGravity;
       if (a?.x == null || a.y == null || a.z == null) return;
       const f = Math.hypot(a.x, a.y, a.z);
@@ -715,6 +755,7 @@ export class Motion {
     const e = new THREE.Euler(), flat = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2), turn = new THREE.Quaternion(), z = new THREE.Vector3(0, 0, 1), rad = Math.PI / 180;
     addEventListener('deviceorientation', (o) => {
       if (o.alpha === null || o.beta === null || o.gamma === null) return;
+      if (this.ar) return;
       this.live = true;
       const iphone = (o as DeviceOrientationEvent & { webkitCompassHeading?: number }).webkitCompassHeading;
       if (this.useCompass && iphone !== undefined && iphone >= 0 && !(screen.orientation?.angle)) {
@@ -736,6 +777,7 @@ export class Motion {
     const both = [globalThis.DeviceOrientationEvent as unknown as Asks, globalThis.DeviceMotionEvent as unknown as Asks].map((D) => D?.requestPermission?.());
     try { await Promise.all(both); } catch { /* the mouse or a still view is fine */ }
   }
-  frame() { this.view.look.slerp(this.target, 0.55); }
+  frame() { if (this.ar) this.view.look.copy(this.target); else this.view.look.slerp(this.target, 0.55); }
+  get facing() { return this.target; }
   get heading() { const d = new THREE.Vector3(0, 0, -1).applyQuaternion(this.target); return Math.atan2(-d.x, -d.z); }
 }
