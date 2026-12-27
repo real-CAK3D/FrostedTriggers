@@ -45,6 +45,13 @@ export function launchFor(metres: number) {
   return best;
 }
 
+/** A marked wall: its two ends, in metres from the spot where everybody marked their phone. */
+export type Wall = [Vec, Vec];
+const side = (a: Vec, b: Vec, p: Vec) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+/** The first wall that a straight line between two points would have to go through. */
+export const wallBetween = (walls: Wall[], p: Vec, q: Vec) => walls.find(([a, b]) => side(a, b, p) * side(a, b, q) < 0 && side(p, q, a) * side(p, q, b) <= 0);
+const LOST = 4; // metres. Further off than this, the phone really is on the other side
+
 interface Sight { v: Vec; at: number; a: Vec; b: Vec }
 interface Live { id: number; kind: Kind; from: string; boomAt: number; endAt: number; burst: boolean; land: Vec; start: Record<string, { rel: Vec; pos: Vec }> }
 
@@ -55,6 +62,8 @@ export class Field {
   private runs = new Map<string, number>();
   private walks = new Map<string, { last: number; total: number }>();
   private marks = new Map<string, Vec>(); // where each phone was, by its own count, when it stood in the zone
+  private bodies = new Map<string, { at: Vec; raw: Vec }>(); // like marks, but nobody walks through a marked wall
+  walls: Wall[] = [];
   private count = 0;
 
   private who(id: string) {
@@ -70,6 +79,7 @@ export class Field {
     p.home = Array.isArray(w.home) ? vec(w.home) : null;
     p.pos = vec(w.pos);
     p.acc = num(w.acc) || 999;
+    this.follow(id);
     if (Array.isArray(w.sees)) for (const s of w.sees.slice(0, 8)) this.sight(id, s.id, num(s.yaw), num(s.metres, 200), now);
   }
   /** `a` sees `b` this far away in this direction. Beats GPS. */
@@ -111,14 +121,14 @@ export class Field {
     return { t: 'grenade', n: g.id, kind, from, yaw: num(yaw), launch: num(launch), rel: this.seenBy(from, ids, now) };
   }
   /** Grenades going off now, and fires doing damage, with how far each player is from the middle. */
-  due(now: number): { n: number; kind: Kind; from: string; first: boolean; near: { id: string; metres: number }[] }[] {
+  due(now: number): { n: number; kind: Kind; from: string; first: boolean; near: { id: string; metres: number; covered: boolean }[] }[] {
     const ready = this.live.filter((g) => now >= g.boomAt), out = ready.map((g) => {
       const first = !g.burst;
       g.burst = true;
       g.boomAt += BURN_EVERY;
       return {
         n: g.id, kind: g.kind, from: g.from, first,
-        near: Object.entries(g.start).map(([id, s]) => ({ id, metres: len(sub(add(s.rel, sub(this.who(id).pos, s.pos)), g.land)) })),
+        near: Object.entries(g.start).map(([id, s]) => { const to = sub(g.land, add(s.rel, sub(this.who(id).pos, s.pos))); return { id, metres: len(to), covered: this.covered(id, to) }; }),
       };
     });
     this.live = this.live.filter((g) => !g.burst || g.boomAt <= g.endAt);
@@ -126,10 +136,25 @@ export class Field {
   }
   /** Metres walked in the match so far, by footsteps. */
   walked(id: string) { return this.walks.get(id)?.total ?? 0; }
+  /** Where this phone is, from the marked spot. Null if it never marked it. */
+  here(id: string): Vec | null { const at = this.marks.get(id); return at ? sub(this.who(id).pos, at) : null; }
+  /** GPS wanders a few metres, which would put someone hugging a wall on the wrong side of it. People can't walk through walls, so a step that would is slid along it instead. */
+  private follow(id: string) {
+    const raw = this.here(id), b = this.bodies.get(id);
+    if (!raw) { this.bodies.delete(id); return; }
+    if (!b || !this.walls.length || len(sub(raw, b.at)) > LOST) { this.bodies.set(id, { at: raw, raw }); return; }
+    const step = add(sub(raw, b.raw), sub(raw, b.at).map((v) => v * 0.05) as Vec), hit = wallBetween(this.walls, b.at, add(b.at, step));
+    b.raw = raw;
+    if (!hit) { b.at = add(b.at, step); return; }
+    const d = sub(hit[1], hit[0]), k = (step[0] * d[0] + step[1] * d[1]) / (d[0] ** 2 + d[1] ** 2 || 1), slid = add(b.at, [d[0] * k, d[1] * k]);
+    if (!wallBetween(this.walls, b.at, slid)) b.at = slid;
+  }
+  /** Is there a marked wall between this player and a point this far from them? */
+  private covered(id: string, to: Vec) { const b = this.bodies.get(id); return !!b && !!wallBetween(this.walls, b.at, add(b.at, to)); }
   /** This player says they are standing in the middle of the zone. Each phone measures from there, so GPS being off by the same amount everywhere stops mattering. */
-  mark(id: string, at?: Vec) { this.marks.set(id, at ?? this.who(id).pos); }
+  mark(id: string, at?: Vec) { this.marks.set(id, at ?? this.who(id).pos); this.bodies.delete(id); this.follow(id); }
   marked(id: string) { return this.marks.has(id); }
-  unmark() { this.marks.clear(); }
+  unmark() { this.marks.clear(); this.bodies.clear(); }
   /** Metres from the middle of the zone, or null if this phone never marked it. */
   fromZone(id: string): number | null { const at = this.marks.get(id); return at ? len(sub(this.who(id).pos, at)) : null; }
   clear() { this.live = []; }

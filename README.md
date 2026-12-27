@@ -40,6 +40,7 @@ On a computer: move the mouse to look, click to shoot, right-click to aim, R rel
 - Hold the zone: everyone marks the same real spot before the match, and each phone measures from there. Stand in it alone for 4 seconds to take it, then stay to run up time.
 - Kill cam and watching (`src/film.ts`): each phone keeps the last 2.3 seconds of small pictures in memory. They go through the host only to the player just knocked out, or to someone out of lives who is watching. Teams can only watch their own side. The host can turn it off, and each player can stop sharing in Settings. Nothing is saved.
 - Fair play: walking 7 m (by footsteps) while down costs the life; three trigger pulls while out costs 30 points. Both are announced.
+- Real walls: the host can mark walls by walking along them before the match. Every phone marks one shared spot, and a blast that would have to cross a marked wall does nothing. GPS drift can't carry a player through a wall: steps that would are slid along it, unless the phone ends up more than 4 m past.
 - Molotovs are made, not bought: one bottle, one rag and one lighter fluid each.
 - Wounds bleed until bandaged. Lost health only comes back with a new life. Bleeding out counts as a tag for whoever caused it.
 - Three come-backs. The fourth time is final, and the last player or team standing gets a bonus.

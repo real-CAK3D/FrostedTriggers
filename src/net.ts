@@ -4,7 +4,7 @@ import Peer, { type DataConnection } from 'peerjs';
 import { ZONE } from './catalog';
 import { MAX_PIC, picture, type Pic } from './film';
 import { Field } from './field';
-import { act, blast, footsteps, join, leave, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
+import { act, blast, footsteps, join, leave, needsSpot, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
 
 type ToHost = { t: 'hello'; key: string; name: string } | { t: 'act'; a: Action } | { t: 'ping' } | { t: 'pic'; to: string; kind: Pic['kind']; n: number; of: number; jpg: ArrayBuffer };
 type ToPlayer = { t: 'welcome'; id: string } | { t: 'full' } | { t: 'bye' } | ({ t: 'pic' } & Pic) | { t: 'state'; m: Match; e: GameEvent[] };
@@ -79,8 +79,23 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     if (a.t === 'throw') { if (useThrow(m, id, a.kind, now())) apply([field.toss(a.kind, id, a.yaw, a.launch, ids, now())]); return; }
     if (a.t === 'place') {
       // Before the match the host can move the zone, and then everyone marks it again. During it, only a phone that lost its place may.
-      if (m.phase === 'lobby') { if (id === 'p1') { field.unmark(); for (const p of Object.values(m.players)) p.placed = false; } } else if (m.phase !== 'live' || field.marked(id)) return;
+      if (m.phase === 'lobby') { if (id === 'p1' && m.players.p1.placed) { field.unmark(); m.walls = []; m.corner = null; for (const p of Object.values(m.players)) p.placed = false; } } else if (m.phase !== 'live' || field.marked(id)) return;
       field.mark(id); m.players[id].placed = true; apply([]); return;
+    }
+    if (a.t === 'wall') {
+      const at = field.here(id);
+      if (id !== 'p1' || m.phase !== 'lobby') return;
+      if (a.do === 'clear') { m.walls = []; m.corner = null; }
+      else if (a.do === 'undo') { // back one tap, so marking can go on from the corner before
+        if (!m.corner) m.walls.pop(); else m.corner = m.walls.at(-1)?.[1] === m.corner ? m.walls.pop()![0] : null;
+      }
+      else if (at) {
+        const far = !m.corner || Math.hypot(at[0] - m.corner[0], at[1] - m.corner[1]) >= 0.8;
+        if (!far) { apply([{ t: 'refused', id, why: 'Walk to the other end of the wall first' }]); return; }
+        if (m.corner && m.walls.length < 40) m.walls.push([m.corner, at]);
+        m.corner = a.do === 'end' ? null : at;
+      }
+      apply([]); return;
     }
     if (a.t === 'revive' && a.on) {
       const seen = Array.isArray(a.near) ? a.near.filter((n) => typeof n?.id === 'string' && Number.isFinite(n.metres) && n.metres > 0) : [];
@@ -103,10 +118,11 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
       if (e.length) apply(e);
     }
     for (const [id, at] of heard) if (now() - at > 8000) { heard.delete(id); leave(m, id); apply([]); }
-    if (m.goal === 'zone') for (const p of Object.values(m.players)) {
+    field.walls = m.phase === 'live' && m.useWalls ? m.walls : [];
+    if (needsSpot(m)) for (const p of Object.values(m.players)) {
       const metres = field.fromZone(p.id);
       p.placed = metres !== null;
-      p.inZone = metres !== null && metres <= m.radius + (p.inZone ? ZONE.slack : 0); // a little slack, so the edge doesn't flicker
+      p.inZone = m.goal === 'zone' && metres !== null && metres <= m.radius + (p.inZone ? ZONE.slack : 0); // a little slack, so the edge doesn't flicker
     }
     const e = tick(m, now());
     for (const p of Object.values(m.players)) if (p.helpUntil) e.push(...footsteps(m, p.id, field.walked(p.id), now()));

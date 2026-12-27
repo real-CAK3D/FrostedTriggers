@@ -451,7 +451,26 @@ export class View {
   }
   dropPost(id: string) { const p = this.posts.get(id); if (!p) return; this.ground.remove(p.obj); p.obj.children.forEach((o) => (o as THREE.Mesh).geometry.dispose()); p.paint.forEach((m) => m.dispose()); this.posts.delete(id); }
   postIds() { return [...this.posts.keys()]; }
-  runPosts(me: [number, number]) { for (const p of this.posts.values()) p.obj.position.set(p.at[0] - me[0], -THROW.height + 0.03, -(p.at[1] - me[1])); }
+  private walls: THREE.Group | null = null;
+  private wallsKey = '';
+  /** Shows where the marked walls are: a strip on the ground and a short post at each end. `spot` uses the same count as Motion.pos. */
+  setWalls(walls: [[number, number], [number, number]][], spot: [number, number]) {
+    const key = JSON.stringify([walls, spot]);
+    if (key === this.wallsKey) return;
+    this.wallsKey = key;
+    if (this.walls) { this.ground.remove(this.walls); this.walls.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); this.walls = null; }
+    if (!walls.length) return;
+    const g = (this.walls = new THREE.Group()), paint = new THREE.MeshBasicMaterial({ color: 0xc5d5de, transparent: true, opacity: 0.8, depthWrite: false });
+    for (const [a, b] of walls) {
+      const long = Math.hypot(b[0] - a[0], b[1] - a[1]), strip = new THREE.Mesh(new THREE.BoxGeometry(long, 0.02, 0.1), paint);
+      strip.position.set((a[0] + b[0]) / 2, 0, -(a[1] + b[1]) / 2); strip.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); g.add(strip);
+      for (const p of [a, b]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.6, 12), paint); post.position.set(p[0], 0.3, -p[1]); g.add(post); }
+    }
+    g.userData.spot = spot; this.ground.add(g);
+  }
+  runPosts(me: [number, number]) {
+    if (this.walls) { const at = this.walls.userData.spot; this.walls.position.set(at[0] - me[0], -THROW.height + 0.03, -(at[1] - me[1])); }
+    for (const p of this.posts.values()) p.obj.position.set(p.at[0] - me[0], -THROW.height + 0.03, -(p.at[1] - me[1])); }
   screenOf(p: THREE.Vector3): { x: number; y: number; ahead: boolean } {
     const local = p.clone().applyQuaternion(this.look.clone().invert());
     const f = this.cam.screenFocal, z = Math.max(0.01, Math.abs(local.z));

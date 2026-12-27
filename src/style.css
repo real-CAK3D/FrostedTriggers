@@ -188,3 +188,5 @@ body.watching #hud { background: var(--ink); } body.watching #film { inset: 0; }
 #eyes { justify-self: start; padding: 3px 9px; border-radius: 3px; background: var(--plate); font-size: 16px; font-weight: 600; } #eyes[hidden] { display: none; }
 @media (orientation: portrait) and (max-width: 560px) { #goal { top: 116px; } #eyes { position: absolute; top: 170px; } } @media (orientation: portrait) and (max-width: 380px) { #goal { top: 138px; } #eyes { top: 192px; } #hud #revive, #hud #herezone { top: 37.5%; } }
 @media (orientation: landscape) and (max-height: 520px) { #film { right: 46%; top: 60px; } #film canvas { height: 62vh; max-width: 48vw; } body.replaying #out { place-content: center; padding: 0 5vw 0 54%; } }
+
+.plan { display: block; width: 100%; max-height: 220px; margin: 8px 0 10px; background: var(--plate); border-radius: 3px; } .plan path { stroke: var(--bone); stroke-width: 4px; vector-effect: non-scaling-stroke; stroke-linecap: round; } .plan circle { fill: var(--blaze); }

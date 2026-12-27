@@ -48,6 +48,8 @@ const guide = () => `
   <h3>Hold the zone</h3>
   <p>The host picks a real spot. Before the match everyone stands in the middle of it and taps the button, so each phone knows where it is. Leave a jacket or a cone there.</p>
   <p>Stand in the zone with no enemies for ${ZONE.takeMs / 1000} seconds to take it, then stay to run up time. If both sides are inside, nobody scores. When you are out, walk out of the zone to come back.</p>
+  <h3>Real walls</h3>
+  <p>Shots never go through walls, because your camera can't see through them. Blasts can, unless the host turns on Mark walls. The host walks along each wall and taps at its corners, and everyone marks the same starting spot. Then a wall between you and a grenade, flashbang or fire keeps you safe. Phones can be a few metres off, so mark big walls and long cars, not thin posts.</p>
   <h3>Get better gear</h3>
   <p>Points buy ammo, armor, bandages and guns. Your score also raises your level, up to ${LEVELS.length}, which unlocks heavier weapons. Everything has a weight, so you can't carry it all.</p>
   <h3>Keep it on your phone</h3>

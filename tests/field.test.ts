@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { act, blast, join, newMatch, start, tick, useThrow } from '../src/rules';
 import { arc, Field, launchFor, len, THROW, type Where } from '../src/field';
 
@@ -93,4 +93,26 @@ it('measures the zone from where each phone stood, and forgets after a reload', 
   const f = new Field(), where = (id: string, run: number, pos: [number, number]) => f.report(id, { t: 'where', run, walked: 0, home: null, pos, acc: 999, sees: [] }, 0);
   where('a', 1, [40, 7]); expect(f.fromZone('a')).toBeNull(); f.mark('a'); where('a', 1, [43, 11]); expect(f.fromZone('a')).toBeCloseTo(5);
   where('a', 2, [0, 0]); expect(f.marked('a')).toBe(false);
+});
+
+describe('walls', () => {
+  // A wall 10 m long, 5 m north of the shared spot. Bo stands just south of it and Ann is far to the south.
+  const setup = () => {
+    const f = new Field(), at = (id: string, pos: [number, number], t = 0) => f.report(id, { t: 'where', run: 1, walked: 0, home: [42, -71], pos, acc: 4, sees: [] }, t);
+    for (const id of ['a', 'b']) { at(id, [0, 0]); f.mark(id); }
+    f.walls = [[[-5, 5], [5, 5]]];
+    at('a', [0, -10]); return { f, at };
+  };
+  const throwAt = (f: Field, y: number) => { f.toss('frag', 'a', 0, launchFor(y + 10), ['a', 'b'], 0); return f.due(9000)[0].near.find((n) => n.id === 'b')!; };
+  it('shields someone on the far side, and nobody on the near side', () => {
+    let { f, at } = setup(); at('b', [2, 4]); at('b', [1, 4]); expect(throwAt(f, 8).covered).toBe(true);
+    ({ f, at } = setup()); at('b', [0, 3.9]); expect(throwAt(f, 1).covered).toBe(false);
+  });
+  it('does not cover you past the end of the wall', () => { const { f, at } = setup(); f.walls = [[[3, 5], [9, 5]]]; at('b', [0, 3.9]); const n = throwAt(f, 8); expect(n.covered).toBe(false); expect(n.metres).toBeLessThan(6); });
+  it('keeps you on your side when GPS drifts through, until it is clearly wrong', () => {
+    const { f, at } = setup(); for (let y = 0; y <= 4.5; y += 0.5) at('b', [0, y]);
+    at('b', [0, 6]); at('b', [1, 7]); expect(throwAt(f, 9).covered).toBe(true);
+    at('b', [1, 9]); at('b', [1, 9.5]); expect(throwAt(f, 9).covered).toBe(false);
+  });
+  it('lets you walk around the end', () => { const { f, at } = setup(); for (const p of [[0, 4], [3, 4], [6, 4], [6, 6], [3, 6], [0, 6.5]] as [number, number][]) at('b', p); expect(throwAt(f, 9).covered).toBe(false); expect(throwAt(f, 2).covered).toBe(true); });
 });
