@@ -30,7 +30,7 @@ describe('crates', () => {
     for (let i = 0; i < 40; i++) { const p = placeCrate({ walls: w, r: 8, taken: [] })!; expect(Math.max(Math.abs(p[0]), Math.abs(p[1]))).toBeLessThan(2.6); }
     expect(floorOf([...w, [[0.8, 0.5], [0.8, 1.6]]], 8).some((p) => p[0] > 1)).toBe(false);
   });
-  it('keeps out of buildings', () => { for (let i = 0; i < 30; i++) expect(placeCrate({ walls: [], r: 10, taken: [], blocks: [[[-10, 0], [10, 0], [10, 10], [-10, 10]]] })![1]).toBeLessThanOrEqual(0); });
+  it('keeps out of buildings', () => { for (let i = 0; i < 600; i++) expect(placeCrate({ walls: [], r: 10, taken: [], blocks: [[[-10, 0], [10, 0], [10, 10], [-10, 10]]] })![1]).toBeLessThan(-0.4); });
   it('always holds something useful', () => { for (let i = 0; i < 50; i++) { expect(fill(false).length).toBeGreaterThanOrEqual(3); expect(fill(true)).toContain('armor:heavy'); } });
   it('drops supplies during the match', () => { const m = game(); let n = 0; for (let t = 0; t < 200000; t += 500) n += tick(m, t).filter((e) => e.t === 'drop').length; expect(n).toBeGreaterThanOrEqual(2); });
 });

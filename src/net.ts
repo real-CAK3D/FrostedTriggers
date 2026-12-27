@@ -94,7 +94,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     if (a.t === 'throw') { if (useThrow(m, id, a.kind, now())) apply([field.toss(a.kind, id, a.yaw, a.launch, ids, now())]); return; }
     if (a.t === 'ping') { // for your own team only, and not too many
       const off = a.off, p = m.players[id], ok = Array.isArray(a.off) && a.off.length === 2 && a.off.every((n) => Number.isFinite(n) && Math.abs(n) < 200);
-      if (!p || p.dead || !ok || !['go', 'foe', 'crate'].includes(a.kind) || m.phase !== 'live' || (m.mode !== 'teams' && !m.still) || now() - (pinged.get(id) ?? -1e9) < 600) return;
+      if (!p || p.dead || !ok || !['go', 'foe', 'crate'].includes(a.kind) || m.phase !== 'live' || now() < m.goAt || (m.mode !== 'teams' && !m.still) || now() - (pinged.get(id) ?? -1e9) < 600) return;
       pinged.set(id, now()); const seen = field.seenBy(id, m.still ? [id] : ids.filter((q) => m.players[q].team === p.team), now());
       apply([{ t: 'ping', from: id, kind: a.kind, rel: Object.fromEntries(Object.entries(seen).map(([q, v]) => [q, [Math.round((v[0] + off[0]) * 100) / 100, Math.round((v[1] + off[1]) * 100) / 100] as Vec])) }]); return;
     }

@@ -1,13 +1,9 @@
-// Written by tools/make-music.py: how long each piece lasts in seconds, and whether it repeats.
+// How long each piece lasts in seconds, and whether it repeats. The first three are made ready by tools/add-music.py, the last two by tools/make-music.py.
 export const TUNES = {
-  title: { long: 45.714286, loop: true },
-  waiting: { long: 48.000000, loop: true },
-  frost: { long: 34.285714, loop: true },
-  dust: { long: 38.400000, loop: true },
-  neon: { long: 32.542381, loop: true },
-  toxic: { long: 41.739138, loop: true },
-  final: { long: 27.428571, loop: true },
-  win: { long: 7.200000, loop: false },
+  title: { long: 108, loop: true }, // Determined Pursuit by Emma_MA
+  lobby: { long: 76.8, loop: true }, // Electric City, part 1, by Tsorthan Grove
+  match: { long: 115.2, loop: true }, // Electric City, part 2
+  win: { long: 7.2, loop: false },
   lose: { long: 9.473673, loop: false },
 } as const;
 export type Tune = keyof typeof TUNES;

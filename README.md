@@ -9,7 +9,8 @@ Runs in the browser on Android phones, iPhones, foldables and tablets, and insta
 - Smoke grenades: a 7 m cloud for 15 seconds that hides people from your crosshair and from drones. Bullets go through, and Thermal sees through it.
 - Attachments: red dot, silencer, foregrip, laser and big magazine, from crates or the shop, seen on the gun and fitted from your bag.
 - Pings: one tap marks the enemy, crate or place you are aiming at for your team.
-- Music for the title, the lobby, each map look, the last minute, winning and losing.
+- Music for the title, the lobby, the match, winning and losing.
+- Every match opens with a fall from the sky: through the clouds, over the real streets and houses around you if the map is loaded, down to where you are standing, and into the phone's camera on a 3, 2, 1. Everyone lands at the same moment.
 - Frag grenades, flashbangs and molotovs. Hold the button, tilt to move the landing spot, let go to throw. Everyone near it sees it coming.
 - Incoming fire and grenades are drawn from where the other player really is.
 - Solo or team matches for up to 8 players, and practice against AR drones on your own.
@@ -59,7 +60,8 @@ On a computer: move the mouse to look, click to shoot, right-click to aim, R rel
 - Moving and arm or leg wounds spoil your aim. Vests cover the chest and gut only, and heavy rounds get through more.
 - Crates (`src/loot.ts`, `src/crate3d.ts`): an open crate shows on everyone's map, and what you leave behind stays for the next player. Found guns need no level but still weigh the same.
 - Swapping: when something in a crate is too heavy or the belt is full, the button offers what you would leave in its place. From the bag you can put down guns, throwables and bandages for anyone to pick up. Guns keep the rounds they had.
-- Music (`tools/make-music.py`, `src/music.ts`): composed in code and rendered with numpy, so there is nothing to license. `python tools/make-music.py` writes the MP3s and `src/tunes.ts`. Loops repeat without a gap, and only the current track is loaded.
+- Music (`src/music.ts`): the title is Determined Pursuit by Emma_MA, the lobby and the match are parts 1 and 2 of Electric City by Tsorthan Grove, all CC0 from OpenGameArt. `python tools/add-music.py` turns the downloads in `music-original/` (not in git) into loops without a gap at the same loudness. `tools/make-music.py` writes the win and lose pieces.
+- The start (`src/dropin.ts`): `start()` takes a lead, and the host refuses everything until `match.goAt`, so the film is only a picture and nobody gains by skipping it. It draws on its own canvas over the camera or AR. The clouds are marched through a small 3D noise texture. Where the map knows nothing, the land is made up from a fixed seed. Slow phones get a softer picture.
 - Attachments: `MODS` and `tuned()` in `src/catalog.ts` hold the numbers, `buildKit()` in `src/guns3d.ts` builds the parts and finds where each gun's top and underside are.
 - Pings go through the host, which works out where the place is for each teammate and sends nothing to the other team.
 - Team radio (`src/radio.ts`, `src/voice.ts`): hold to talk in team matches. Speech is cut to 8 kHz packets that pass through the host's phone to teammates only and are never stored. Static, filters and squelch are added on the listener's phone, with more static further away. The microphone closes eight seconds after you let go.

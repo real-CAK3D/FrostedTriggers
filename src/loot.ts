@@ -47,7 +47,7 @@ export function floorOf(walls: Wall[], r: number): Vec[] {
 }
 /** A place for a crate: on the floor, off the walls, not in a building, and away from the other crates. Null when there is no room. */
 export function placeCrate(o: { walls: Wall[]; r: number; at?: Vec; taken: Vec[]; blocks?: Vec[][]; ok?: (p: Vec) => boolean }, rnd = Math.random): Vec | null {
-  const mid = o.at ?? [0, 0], all = floorOf(o.walls, o.at ? len(o.at) + o.r : o.r).filter((p) => len([p[0] - mid[0], p[1] - mid[1]]) <= o.r && len(p) > Math.min(1, o.r * 0.3) && o.walls.every((w) => near(w, p) > 0.45) && !o.blocks?.some((b) => inside(p, b)));
+  const mid = o.at ?? [0, 0], all = floorOf(o.walls, o.at ? len(o.at) + o.r : o.r).filter((p) => len([p[0] - mid[0], p[1] - mid[1]]) <= o.r && len(p) > Math.min(1, o.r * 0.3) && o.walls.every((w) => near(w, p) > 0.45) && !o.blocks?.some((b) => inside(p, b) || b.some((q, i) => near([q, b[(i + 1) % b.length]], p) < 0.45))); // on the wall line is neither in nor out
   let best: Vec | null = null, score = 0.8;
   for (let i = 0; i < 24 && all.length; i++) { const p = all[Math.floor(rnd() * all.length)], far = Math.min(o.r, ...o.taken.map((t) => len([t[0] - p[0], t[1] - p[1]]))) * (0.6 + rnd() * 0.4); if (far > score && (!o.ok || o.ok(p))) { best = p; score = far; } }
   return best && [Math.round(best[0] * 100) / 100, Math.round(best[1] * 100) / 100];

@@ -228,6 +228,21 @@ export const bagSound = (open: boolean) => { if (!ctx) return; const t = ctx.cur
 /** Glass, a splash, then cloth pushed into the neck. */
 export const makeSound = () => { if (!ctx) return; const t = ctx.currentTime; for (const [d, f] of [[0, 3100], [0.09, 3900]]) tone(t + d, 0.16, 0.09, f, f * 0.98); for (let i = 0; i < 9; i++) hiss(t + 0.5 + i * 0.15, 0.13, 0.1, 'bandpass', 700 + i * 90 + Math.random() * 200, 1100 + i * 90, 5); for (let i = 0; i < 4; i++) hiss(t + 2.1 + i * 0.32, 0.2, 0.14, 'bandpass', 1500, 2600, 1); };
 export const grabSound = (glass: boolean) => { if (!ctx) return; if (glass) tone(ctx.currentTime, 0.14, 0.1, 3300, 3200); else play('pin', { vol: 0.35 }); hiss(ctx.currentTime, 0.12, 0.2, 'bandpass', 1800, 3000, 1); };
+/** The fall at the start of a match, from `left` seconds before it: wind, the hush inside the clouds, the parachute and the landing. Returns a way to cut it short. */
+export function dropSound(left: number, at: { cloudTop: number; cloudEnd: number; chute: number; land: number }): () => void {
+  if (!ctx) return () => {};
+  const c = ctx, now = c.currentTime, when = (l: number) => now + Math.max(0.01, left - l), keep = out, all = c.createGain(), wind = c.createBufferSource(), low = c.createBiquadFilter(), air = c.createGain(), sway = c.createOscillator(), deep = c.createGain(); all.connect(keep);
+  wind.buffer = noise; wind.loop = true; low.type = 'lowpass'; low.Q.value = 0.8; sway.frequency.value = 0.7; deep.gain.value = 160; sway.connect(deep).connect(low.frequency); wind.connect(low).connect(air).connect(all);
+  low.frequency.setValueAtTime(700, now); air.gain.setValueAtTime(0.0001, now); air.gain.exponentialRampToValueAtTime(0.34, now + 0.7);
+  if (left > at.cloudEnd) { low.frequency.linearRampToValueAtTime(1300, when(at.cloudTop)); low.frequency.linearRampToValueAtTime(420, when(at.cloudTop) + 0.35); low.frequency.setValueAtTime(420, when(at.cloudEnd)); }
+  low.frequency.linearRampToValueAtTime(2300, when(at.chute + 0.1)); air.gain.linearRampToValueAtTime(0.62, when(at.chute + 0.05)); low.frequency.setTargetAtTime(480, when(at.chute), 0.16); air.gain.setTargetAtTime(0.13, when(at.chute), 0.2); air.gain.setTargetAtTime(0.0001, when(at.land + 0.2), 0.16);
+  wind.start(now, Math.random()); sway.start(now); wind.stop(when(0)); sway.stop(when(0));
+  out = all; if (left > at.chute) { const t = when(at.chute); hiss(t - 0.16, 0.2, 0.5, 'bandpass', 900, 3200); tone(t, 0.42, 0.85, 95, 34); hiss(t, 0.5, 0.8, 'lowpass', 1500, 160); for (let i = 1; i < 6; i++) hiss(t + 0.22 + i * 0.27, 0.13, 0.16 / i, 'bandpass', 700, 420); }
+  if (left > at.land) { const t = when(at.land); tone(t, 0.22, 0.7, 82, 36); hiss(t, 0.17, 0.5, 'lowpass', 900, 130); hiss(t + 0.05, 0.3, 0.2, 'highpass', 2600, 4200); } out = keep;
+  return () => { all.gain.setTargetAtTime(0, c.currentTime, 0.06); wind.stop(c.currentTime + 0.4); sway.stop(c.currentTime + 0.4); };
+}
+/** Three, two, one, then go. */
+export const countSound = (go: boolean) => { if (!ctx) return; const t = ctx.currentTime; tone(t, go ? 0.5 : 0.13, 0.32, go ? 1318 : 659, undefined, 'triangle'); if (go) tone(t, 0.5, 0.2, 1976, undefined, 'triangle'); };
 export const dangerBeep = () => { if (ctx) tone(ctx.currentTime, 0.07, 0.3, 1900, 1900, 'square'); };
 /** `power` over 0.25 leaves your ears ringing. */
 export function flashSound(metres: number, power: number, side = 0) {

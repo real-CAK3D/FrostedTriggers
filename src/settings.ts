@@ -5,7 +5,7 @@ const START = {
   sight: 'white' as 'white' | 'green' | 'cyan' | 'orange', sightSize: 'normal' as 'small' | 'normal' | 'large',
   hand: 'right' as 'right' | 'left', buttons: 'normal' as 'normal' | 'large', duck: 'hold' as 'hold' | 'tap',
   soft: false, ar: true, battery: false, film: true, blood: 'full' as 'full' | 'light' | 'off',
-  drones: 'normal' as keyof typeof DRONES, rules: 'standard' as 'standard' | 'realistic', game: 'tags' as 'tags' | 'zone' | 'last', theme: 'frost' as 'frost' | 'dust' | 'neon' | 'toxic', weather: true, radio: true,
+  drones: 'normal' as keyof typeof DRONES, rules: 'standard' as 'standard' | 'realistic', game: 'tags' as 'tags' | 'zone' | 'last', theme: 'frost' as 'frost' | 'dust' | 'neon' | 'toxic', weather: true, radio: true, drop: true,
 };
 export type Settings = typeof START;
 const CHOICES: { [K in keyof Settings]?: readonly string[] } = {

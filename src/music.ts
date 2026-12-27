@@ -1,4 +1,4 @@
-// Plays the soundtrack. One piece at a time, fading from one to the next. Written by tools/make-music.py.
+// Plays the soundtrack. One piece at a time, fading from one to the next.
 import { musicLine } from './audio';
 import { LEAD_IN, TUNES, type Tune } from './tunes';
 
@@ -7,9 +7,9 @@ const kept = new Map<Tune, Promise<AudioBuffer>>();
 function fetchTune(t: Tune, ctx: AudioContext) {
   let p = kept.get(t);
   if (!p) {
-    p = fetch(`./music/${t}.mp3?v=1`).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.arrayBuffer(); }).then((b) => ctx.decodeAudioData(b));
+    p = fetch(`./music/${t}.mp3?v=2`).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.arrayBuffer(); }).then((b) => ctx.decodeAudioData(b));
     p.catch(() => setTimeout(() => kept.delete(t), 15000)); // no connection: try again in a while
-    for (const old of kept.keys()) if (kept.size > 2 && old !== on?.t) { kept.delete(old); break; } // they take a lot of memory
+    for (const old of kept.keys()) if (kept.size > 1 && old !== on?.t) { kept.delete(old); break; } // they take a lot of memory
   } else kept.delete(t);
   kept.set(t, p); return p;
 }

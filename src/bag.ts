@@ -68,7 +68,7 @@ export async function takePictures(gun: (id: WeaponId) => Promise<Gun>) {
   await document.fonts.load('700 104px "Barlow Condensed"').catch(() => {});
   const got = await Promise.all(want.map(async ([k, make, turn]) => { try { return { k, turn, o: await make() }; } catch { return { k, turn, o: null }; } }));
   const r = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true }), pm = new THREE.PMREMGenerator(r), room = new RoomEnvironment(), env = pm.fromScene(room, 0.03);
-  r.setSize(192, 192, false); r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.25;
+  r.setSize(192, 192, false); r.debug.checkShaderErrors = false; r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.25;
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 10), box = new THREE.Box3(), mid = new THREE.Vector3(), size = new THREE.Vector3();
   for (const { k, turn, o } of got) {
     if (!o) continue;
@@ -78,6 +78,7 @@ export async function takePictures(gun: (id: WeaponId) => Promise<Gun>) {
     box.setFromObject(g, true).getCenter(mid); box.getSize(size);
     const half = Math.max(size.x, size.y) * 0.53;
     cam.left = cam.bottom = -half; cam.right = cam.top = half; cam.updateProjectionMatrix(); cam.position.set(mid.x, mid.y, mid.z + 2);
+    await r.compileAsync(scene, cam).catch(() => {}); await new Promise((f) => setTimeout(f, 30)); // the game is already running: one picture at a time, and never wait on the graphics chip
     r.render(scene, cam); pics[k] = r.domElement.toDataURL('image/webp', 0.9);
   }
   env.dispose(); pm.dispose(); room.dispose(); r.dispose(); r.forceContextLoss();

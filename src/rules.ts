@@ -102,6 +102,7 @@ export interface Match {
   still: boolean; // practice: nobody is asked to walk anywhere
   zone: Zoned;
   minutes: number;
+  goAt: number; // nobody can do anything before this: the countdown and the fall from the sky
   endsAt: number;
   now: number; // host's clock, so phones can count down without matching clocks
   players: Record<string, Player>;
@@ -166,7 +167,7 @@ export type GameEvent =
   | { t: 'start' }
   | { t: 'over' };
 
-export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', loot: false, crates: [], nextCrate: 0, nextDrop: 0, crateNo: 0, area: 14, sized: false, ring: null, theme: 'frost', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
+export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', loot: false, crates: [], nextCrate: 0, nextDrop: 0, crateNo: 0, area: 14, sized: false, ring: null, theme: 'frost', useWalls: false, walls: [], spots: {}, corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, goAt: 0, endsAt: 0, now: 0, players: {} });
 
 const starterGuns = (): Player['guns'] => ({ pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } });
 
@@ -206,9 +207,11 @@ export function setMode(m: Match, mode: Match['mode']) {
   Object.values(m.players).forEach((p, i) => { p.team = mode === 'teams' ? ((i % 2) + 1) as 1 | 2 : 0; });
 }
 
-export function start(m: Match, now: number): GameEvent[] {
+/** `lead` is how long everyone counts down first. The match's own clocks start after it. */
+export function start(m: Match, at: number, lead = 0): GameEvent[] {
+  const now = at + lead;
   m.phase = 'live';
-  m.now = now;
+  m.now = at; m.goAt = now;
   m.endsAt = now + m.minutes * 60000;
   m.zone = freshZone(now);
   const r = playReach(m);
@@ -302,6 +305,7 @@ const canHit = (m: Match, a: Player, b: Player) => areEnemies(a, b) || (m.real &
 /** Moves the clock: reloads finish, players come back, the match ends. */
 export function tick(m: Match, now: number): GameEvent[] {
   const out: GameEvent[] = [];
+  if (m.phase === 'live' && now < m.goAt) { m.now = now; return out; }
   if (m.phase === 'live' && m.ring) runCircle(m, now, out);
   m.now = now;
   if (m.phase !== 'live') return out;
@@ -430,7 +434,7 @@ export function act(m: Match, id: string, a: Action, now: number): GameEvent[] {
 
   if (a.t === 'scan') { if (m.phase !== 'live' && m.players[a.id]) m.players[a.id].look = cleanLook(a.look); return []; }
   if (a.t === 'team') { if (m.phase === 'lobby' && m.mode === 'teams' && (a.team === 1 || a.team === 2)) p.team = a.team; return []; }
-  if (m.phase !== 'live') return [];
+  if (m.phase !== 'live' || now < m.goAt) return [];
   if (a.t === 'watch') { if (a.id === '' || mayWatch(m, p, m.players[a.id])) p.watching = a.id; return []; }
   if (p.dead) return [];
   if (a.t === 'buy' && m.goal === 'last') return refuse('Everything comes from crates in this match');
@@ -586,7 +590,7 @@ const readyFor = (p: Player, x: ModId) => fitsOn(x, p.held) && !p.reloadUntil &&
 /** Takes one grenade from the player if they may throw right now. */
 export function useThrow(m: Match, id: string, kind: Kind, now: number): boolean {
   const p = m.players[id];
-  if (!p || !THROWN[kind] || m.phase !== 'live' || p.outUntil || p.downAt || p.throws[kind] < 1 || now < p.nextThrowAt) return false;
+  if (!p || !THROWN[kind] || m.phase !== 'live' || now < m.goAt || p.outUntil || p.downAt || p.throws[kind] < 1 || now < p.nextThrowAt) return false;
   p.throws[kind]--;
   p.nextThrowAt = now + 900;
   p.reloadUntil = 0;

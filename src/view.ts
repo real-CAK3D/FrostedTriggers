@@ -139,7 +139,7 @@ export class View {
 
   constructor(canvas: HTMLCanvasElement, private cam: Camera) {
     this.r = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
-    this.r.autoClear = false;
+    this.r.autoClear = false; this.r.debug.checkShaderErrors = import.meta.env.DEV; // asking makes the phone stop and wait
     this.r.toneMapping = THREE.ACESFilmicToneMapping;
     this.pm = new THREE.PMREMGenerator(this.r);
     this.real = new Reality(this.r); this.world.add(this.real.scope, this.real.hide);
@@ -388,6 +388,8 @@ export class View {
     const to = new THREE.Vector3(Math.tan(o.x), Math.tan(o.y), -1).normalize().multiplyScalar(metres).applyQuaternion(this.look);
     this.tracer(new THREE.Vector3(0.1, -0.13, -0.9).applyQuaternion(this.look), to, false);
   }
+  /** Gets everything ready to draw without stopping the page. */
+  warm() { return Promise.all([this.r.compileAsync(this.world, this.worldCam), this.r.compileAsync(this.hands, this.handsCam)]).then(() => {}, () => {}); }
   /** Turns metres east and north, plus height above your phone, into this view. */
   place(x: number, y: number, up: number) { return new THREE.Vector3(x, up, -y).applyAxisAngle(new THREE.Vector3(0, 1, 0), -this.north); }
   muzzleFlash(at: THREE.Vector3) { this.puff(at, this.flash.material.map!, 0.7, 0.09, 0, true); }

@@ -9,7 +9,7 @@ const row = (name: string, info: string, control: string) => `<div class="set"><
 const pick = <K extends keyof Settings>(k: K, options: [string, string][]) => `<div class="pick" role="group">${options.map(([v, label]) => `<button data-act="set:${k}:${v}" aria-pressed="${String(settings[k]) === v}">${label}</button>`).join('')}</div>`;
 const onOff = (k: keyof Settings) => pick(k, [['true', 'On'], ['false', 'Off']]);
 
-const TRACKS: [Tune, string][] = [['title', 'Title'], ['waiting', 'Waiting'], ['frost', 'Whiteout'], ['dust', 'Dust Bowl'], ['neon', 'Night Shift'], ['toxic', 'Fallout'], ['final', 'Last minute'], ['win', 'Win'], ['lose', 'Lose']];
+const TRACKS: [Tune, string][] = [['title', 'Title'], ['lobby', 'Lobby'], ['match', 'Match'], ['win', 'Win'], ['lose', 'Lose']];
 const settingsPage = () => `
   <h3>Sound and touch</h3>
   ${row('Volume', '', `<input type="range" id="volume" min="0" max="100" step="5" value="${settings.volume}" aria-label="Volume">`)}
@@ -29,6 +29,7 @@ const settingsPage = () => `
   ${row('Blood and bullet holes', 'They stay on your screen until you are back on your feet', pick('blood', [['full', 'Full'], ['light', 'Light'], ['off', 'Off']]))}
   ${row('Softer flashes', 'Flashbangs dim the screen instead of turning it white, and the picture shakes less', onOff('soft'))}
   ${row('Share my camera in matches', 'For the kill cam and for eliminated players who are watching. Small pictures go only to players in your match and are never saved', onOff('film'))}
+  ${row('Drop in from the sky', 'Fall through the clouds to where you are standing before each match. Off shows only the countdown', onOff('drop'))}
   ${row('Battery saver', 'Draws at a lower resolution. Helps if the phone gets hot or slow', onOff('battery'))}
   ${row('Full AR', 'On Android phones that support it, the phone tracks where it really is, so things stay put as you walk around. iPhones use the simpler mode', onOff('ar'))}
   ${row('Weather', 'Snow, sand, rain or ash in the air, to suit the match’s map', onOff('weather'))}
@@ -43,6 +44,7 @@ export const REAL = 'Realistic: no crosshair or hit markers, harder hits, you ca
 const guide = () => `
   <h3>Start a match</h3>
   <p>One person hosts. Everyone else scans the code on that screen or types it in. With three or more players, the host's lobby asks you to scan each outfit, so the game can tell people apart.</p>
+  <p>Every match opens with a fall from the sky to the spot where you stand. Stay still while you watch. Nobody can move on or shoot until the count reaches zero, and it ends for everyone at the same moment.</p>
   <h3>Shoot</h3>
   <p>Point the phone at someone and tap anywhere. Aim uses the sights and steadies your shot. Walking, wounds and close misses make you shake.</p>
   <ul class="stats">${ZONE_ORDER.map((z) => `<li>${ZONES[z].name}<b>${ZONES[z].points}</b></li>`).join('')}</ul>

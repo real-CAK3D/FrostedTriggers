@@ -19,6 +19,7 @@ import type { Tune } from './tunes';
 import { compass, full, mini, PING, THEMES, themeOf, type Seen } from './map';
 import { AREAS, LOOT, placeCrate, reachOf, type Crate } from './loot';
 import { createMaker, ft } from './maker';
+import { DROP, DropIn, heightAt, type Now } from './dropin';
 import { danger, fetchLand, shapesFrom, type Land } from './land';
 import * as board from './board';
 import { Radio } from './radio';
@@ -181,9 +182,7 @@ let page: PageId | null = null;
 let hearing: Tune | null = null;
 function score() {
   if (hearing) { playTune(hearing, 1); return; }
-  const m = session?.match; if (screenName === 'home' || !m) { playTune('title', 0.9); return; }
-  if (screenName !== 'play') { playTune('waiting', 0.7); return; }
-  playTune(m.endsAt - session!.now() < 60000 ? 'final' : (m.theme in THEMES ? m.theme : 'frost') as Tune, 0.5);
+  if (screenName === 'play') playTune('match', 0.45); else if (screenName === 'home' && !page) playTune('title', 0.85); else playTune('lobby', 0.65);
 }
 document.addEventListener('pointerdown', () => sound.unlockAudio(), { once: true }); // browsers stay silent until the first tap
 function openPage(id: PageId | null) {
@@ -224,7 +223,7 @@ interface Drone { home: Vec; up: number; far: number; phase: number; speed: numb
 const drones = new Map<string, Drone>();
 function startPractice() {
   drones.clear(); view.clearDrones();
-  const base = motion.heading;
+  const base = motion.heading, lead = wantsFilm() ? DROP.long * 1000 : 3200;
   // Practice puts the marked spot just ahead of you, so you can play without walking.
   zoneSpot = along(motion.yaw, 1).map((v, i) => v + motion.pos[i]) as Vec; view.clearCrates();
   maker.reset(); ground.ok = view.real.on ? roomy : undefined;
@@ -235,10 +234,10 @@ function startPractice() {
       const id = `drone${i}`;
       join(m, id, `Drone ${i + 1}`);
       m.players[id].team = 2;
-      drones.set(id, { home: along(base + (i - 1.5) * 0.55, view.real.on ? 2.6 + i * 0.5 : 4 + i * 2).map((v, k) => v + motion.pos[k]) as Vec, up: 1.45 + i * 0.25, far: view.real.on ? 3.4 + i * 0.4 : 4.6 + i * 2, hidden: 0, moved: now, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + 6000 + i * 1500 });
+      drones.set(id, { home: along(base + (i - 1.5) * 0.55, view.real.on ? 2.6 + i * 0.5 : 4 + i * 2).map((v, k) => v + motion.pos[k]) as Vec, up: 1.45 + i * 0.25, far: view.real.on ? 3.4 + i * 0.4 : 4.6 + i * 2, hidden: 0, moved: now, phase: i * 2, speed: 0.12 + i * 0.05, shootAt: now + lead + 6000 + i * 1500 });
       view.addDrone(id, i % 2 ? 'fighter' : 'walker');
     }
-    return start(m, now);
+    return start(m, now, lead);
   });
   session!.field!.unmark();
   for (const id of [session!.me, ...drones.keys()]) session!.field!.mark(id, zoneSpot);
@@ -533,12 +532,45 @@ function drawFilm(s: Session, p: Player) {
   eyes.hidden = !n || !sharing(s); if (n) put(eyes, `${n} watching you`);
 }
 
+// ---- The start: a fall from the sky, or just the count --------------------------------------
+const waiting = () => { const s = session; return !!s && s.match.phase === 'live' && s.now() < s.match.goAt; };
+const wantsFilm = () => settings.drop && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+let drop: { film: DropIn | null; hush: () => void; count: number; gun: boolean; turned: number; warm: boolean } | null = null, frames = 0;
+const AIMS = { tags: 'Most points wins', zone: 'Hold the zone', last: 'Last one standing' };
+function endFilm() { if (!drop) return; $('drop').classList.remove('dark'); drop.hush(); drop.film?.close(); drop.film = null; }
+function endDrop() { endFilm(); drop = null; $('drop').hidden = true; document.body.classList.remove('dropping'); }
+/** In practice it starts straight away. In a match the others are still falling, so you wait for the count. */
+function skipDrop(s: Session) {
+  if (practice) { s.direct((m, now) => { const early = Math.max(0, m.goAt - now); m.goAt = now; m.endsAt -= early; for (const d of drones.values()) d.shootAt -= early; }); return; }
+  endFilm(); $('dropsay').style.opacity = $('dropfeet').style.opacity = '0'; $('drop').querySelector('button')!.hidden = true;
+}
+/** Where the phone points, measured from true north like the map. */
+function phoneNow(): Now {
+  const look = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), view.north).multiply(view.look), d = new THREE.Vector3(0, 0, -1).applyQuaternion(look);
+  if (drop && Math.hypot(d.x, d.z) > 0.35) drop.turned = Math.atan2(-d.x, -d.z); // pointing at the floor gives no direction, so keep the last one
+  return { look, heading: drop?.turned ?? 0, fov: THREE.MathUtils.radToDeg(2 * Math.atan(innerHeight / 2 / camera.screenFocal)) };
+}
+function runDrop() {
+  const s = session; if (!waiting()) { if (drop) { const live = s?.match.phase === 'live'; view.showGun = screenName === 'play' || screenName === 'home'; endDrop(); if (live) { sound.countSound(true); buzz(120); notice(practice ? 'Tap anywhere to shoot' : 'Go'); } } return; }
+  const m = s!.match, left = (m.goAt - s!.now()) / 1000;
+  if (!drop) {
+    drop = { film: null, hush: () => {}, count: 0, gun: false, turned: motion.yaw, warm: false }; const mine = drop; void view.warm().then(() => { mine.warm = true; }); const here = me()?.placed || m.still ? ([motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]] as Vec) : ([0, 0] as Vec);
+    document.body.classList.add('dropping'); $('drop').hidden = false; for (const id of ['dropsay', 'dropfeet']) $(id).style.opacity = '1';
+    if (wantsFilm() && left > 6) try { const f = new DropIn({ theme: m.theme, land, to: len(here) < 100 ? here : [0, 0], tall: view.tall, heading: phoneNow().heading, light: settings.battery }); drop.film = f; $('drop').prepend(f.canvas); drop.hush = sound.dropSound((m.goAt - s!.now()) / 1000, DROP); } catch (e) { console.warn('drop', e); } // no room for a second picture: just count
+    $('drop').classList.toggle('dark', !!drop.film); put($('dropsay'), `<strong>${themeOf(m.theme).name}</strong><span>${practice ? 'Practice. ' : m.mode === 'teams' ? 'Teams. ' : ''}${AIMS[m.goal]}.${drop.film ? " Stand still until you land." : ""}</span>`); $('dropfeet').textContent = ''; const b = $('drop').querySelector('button')!; b.hidden = !drop.film; return;
+  }
+  const f = drop.film; if (f) { f.frame(left, phoneNow()); if (f.shown >= 1) $('drop').classList.remove('dark'); $('dropfeet').textContent = left > DROP.land ? `${(Math.round((heightAt(left) * 3.281) / 10) * 10).toLocaleString('en-US')} ft` : ''; if (left < DROP.cloudEnd) $('dropsay').style.opacity = '0'; if (left < DROP.land) $('drop').querySelector('button')!.hidden = true; if (left < DROP.clear) endFilm(); }
+  const n = Math.ceil(left), out = left < 1.1; view.showGun = out; if (out && !drop.gun) { drop.gun = true; view.hold(held); }
+  if (n <= 3 && n !== drop.count) { drop.count = n; const c = $('dropcount'); c.textContent = String(n); c.classList.remove('beat'); void c.offsetWidth; c.classList.add('beat'); sound.countSound(false); buzz(25); } else if (n > 3) $('dropcount').textContent = '';
+}
+
 // ---- Shooting --------------------------------------------------------------------------------
 let lastAim: { x: number; y: number }[] = [];
 /** The numbers of the gun in your hands, with what is fitted to it. */
 const gunNow = () => tuned(held, me()?.guns[held]?.on);
 function tryFire() {
   const p = me(), s = session, now = performance.now();
+  if (waiting()) { trigger = false; return; }
   if (!p || !s || s.match.phase !== 'live' || p.outUntil || shopOpen || page || isLow() || holdingRevive || now < nextShot) return;
   const w = gunNow();
   if (!w.auto) trigger = false;
@@ -685,7 +717,7 @@ addEventListener('pointerup', release); addEventListener('pointercancel', releas
 addEventListener('contextmenu', (e) => e.preventDefault());
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && page) { openPage(null); return; }
-  if (screenName !== 'play' || e.repeat || page) return;
+  if (screenName !== 'play' || e.repeat || page || waiting()) return;
   const k = e.key.toLowerCase();
   if (k === 'x') ping();
   if (k === 'g') { if (inHand) cook(); else openBag(true); } else if (k === 'f') grabNext(); else if (k === 't') talk(true); else if (k === 'i') openBag(!bagOpen);
@@ -877,7 +909,7 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'dropped') { const [name] = itemName(e.item); if (e.id === mine) { sound.bagSound(false); buzz(20); toast(`Put down ${name}`); if (inHand && !me()?.throws[inHand]) putBack(); } else if (session!.match.mode === 'teams' && nameOf(e.id) && session!.match.players[e.id]?.team === me()?.team) feed(`${nameOf(e.id)} put down ${name}`); }
   else if (e.t === 'drop') { sound.planeSound(); notice('Supplies are coming down. Check your map', 3200); buzz([30, 60, 30]); }
   else if (e.t === 'ring') { sound.dangerBeep(); notice(e.what === 'soon' ? 'The circle closes in 10 seconds' : 'The circle is closing', 2600); }
-  else if (e.t === 'start') { placed = ''; look(0); foes.length = 0; film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
+  else if (e.t === 'start') { placed = ''; look(0); foes.length = 0; film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; $('feed').textContent = ''; }
   else if (e.t === 'over') { saveRecord(true); if (settings.music) endTune(didWin(session!)); else sound.chime(true); buzz(400); }
 }
 
@@ -1070,7 +1102,8 @@ document.addEventListener('click', (e) => {
   if (a === 'mins') s.direct((m) => { m.minutes = Number(arg); });
   if (a === 'team') s.send({ t: 'team', team: me()?.team === 1 ? 2 : 1 });
   if (a === 'gps') motion.locate((ok) => { toast(ok ? 'Location is on' : 'Location is blocked. Grenades will only work on players your camera can see.'); refresh(); });
-  if (a === 'start') s.direct((m, now) => start(m, now));
+  if (a === 'start') s.direct((m, now) => start(m, now, DROP.long * 1000));
+  if (a === 'skipdrop') skipDrop(s);
   if (a === 'again') { if (practice) startPractice(); else s.direct((m) => { m.phase = 'lobby'; s.field?.unmark(); for (const p of Object.values(m.players)) p.placed = p.inZone = false; for (const p of Object.values(m.players)) if (!p.online) delete m.players[p.id]; }); }
   if (a === 'scan') { scan = { id: arg, samples: [], next: 0 }; document.body.classList.add('scanning'); $('scan').hidden = false; }
   if (a === 'scanstop') stopScan();
@@ -1101,9 +1134,10 @@ function frame() {
   if (r.on) learn(now);
   if (cooking && inHand) view.showArc(fly(inHand, motion.yaw, launchNow(), roomHere()), inHand);
   if (screenName === 'setup' && s) aimSetup(s);
-  if (trigger) tryFire();
+  runDrop(); if (trigger) tryFire();
   if (view.onHome) view.pane = $('pane').getBoundingClientRect();
-  view.frame(); if (screenName === 'play') { record(now); film.frame(now); const p = me(); wounds.frame(now, !!p && p.bleed > 0 && !p.outUntil); }
+  if (!drop?.film || r.on || drop.film.cover((s!.match.goAt - s!.now()) / 1000) < 1 || (drop.warm && ++frames % 12 === 0)) view.frame(); // nothing of it shows during the fall
+  if (screenName === 'play') { record(now); film.frame(now); const p = me(); wounds.frame(now, !!p && p.bleed > 0 && !p.outUntil); }
   if (view.onHome) frost.frame(now);
   const c = view.crouch; camera.video.style.transform = camera.zoom > 1.001 || c > 0.01 ? `translateY(${-c * 7}%) scale(${camera.zoom * (1 + c * 0.16)})` : '';
   if (scan) runScan(now);
@@ -1181,5 +1215,5 @@ applySettings();
 showcase(0);
 show('home');
 view.run(frame);
-if (import.meta.env.DEV) Object.assign(window, { tag: { playing, ping, pings, camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, ground, maker, radio, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
+if (import.meta.env.DEV) Object.assign(window, { tag: { get drop() { return drop; }, waiting, playing, ping, pings, camera, view, motion, THREE, get session() { return session; }, me, zoneAt, drones, sound, wounds, scan3d, ground, maker, radio, who, farTo, seenNow, shapesFrom, fetchLand, get spot() { return zoneSpot; } } });
 if ('serviceWorker' in navigator && import.meta.env.PROD) void navigator.serviceWorker.register('./sw.js');
