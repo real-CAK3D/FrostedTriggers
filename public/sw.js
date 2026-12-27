@@ -5,7 +5,7 @@ self.addEventListener('activate', (e) => e.waitUntil(clients.claim()));
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET') return;
-  const fixed = (u.origin === location.origin && (u.pathname.includes('/assets/') || u.pathname.includes('/guns/') || u.pathname.endsWith('/sounds.mp3'))) || u.href.includes('/mediapipe-models/');
+  const fixed = (u.origin === location.origin && (u.pathname.includes('/assets/') || u.pathname.includes('/guns/') || u.pathname.includes('/fx/') || u.pathname.endsWith('/sounds.mp3'))) || u.href.includes('/mediapipe-models/');
   if (!fixed && u.origin !== location.origin) return;
   e.respondWith((async () => {
     const c = await caches.open(CACHE);

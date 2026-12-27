@@ -374,6 +374,6 @@ describe('fair play and watching', () => {
 });
 
 it('a wall stops a blast, and says so', () => {
-  const m = game(); expect(blast(m, 'a', 'frag', [{ id: 'b', metres: 1, covered: true }], 5000)).toEqual([{ t: 'covered', id: 'b', from: 'a', kind: 'frag' }]); expect(m.players.b.health).toBe(100);
-  expect(blast(m, 'a', 'fire', [{ id: 'b', metres: 1, covered: true }], 5000)).toEqual([]); expect(m.players.b.health).toBe(100);
+  const m = game(); expect(blast(m, 'a', 'frag', [{ id: 'b', metres: 1, covered: 'wall' }], 5000)).toEqual([{ t: 'covered', id: 'b', from: 'a', kind: 'frag' }]); expect(m.players.b.health).toBe(100);
+  expect(blast(m, 'a', 'fire', [{ id: 'b', metres: 1, covered: 'wall' }], 5000)).toEqual([]); expect(m.players.b.health).toBe(100);
 });

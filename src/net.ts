@@ -3,7 +3,8 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { ZONE } from './catalog';
 import { MAX_PIC, picture, type Pic } from './film';
-import { Field } from './field';
+import { Field, type Vec } from './field';
+import { CEILING, LOW } from './flight';
 import { act, blast, footsteps, join, leave, needsSpot, newMatch, tick, type Action, type GameEvent, type Match, type Player, useThrow } from './rules';
 
 type ToHost = { t: 'hello'; key: string; name: string } | { t: 'act'; a: Action } | { t: 'ping' } | { t: 'pic'; to: string; kind: Pic['kind']; n: number; of: number; jpg: ArrayBuffer };
@@ -79,22 +80,28 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     if (a.t === 'throw') { if (useThrow(m, id, a.kind, now())) apply([field.toss(a.kind, id, a.yaw, a.launch, ids, now())]); return; }
     if (a.t === 'place') {
       // Before the match the host can move the zone, and then everyone marks it again. During it, only a phone that lost its place may.
-      if (m.phase === 'lobby') { if (id === 'p1' && m.players.p1.placed) { field.unmark(); m.walls = []; m.corner = null; for (const p of Object.values(m.players)) p.placed = false; } } else if (m.phase !== 'live' || field.marked(id)) return;
+      if (m.phase === 'lobby') { if (id === 'p1' && a.fresh) { field.unmark(); m.walls = []; m.corner = null; m.useWalls = false; m.facing = null; for (const p of Object.values(m.players)) p.placed = false; } } else if (m.phase !== 'live' || field.marked(id)) return;
+      if (id === 'p1' && m.phase === 'lobby' && typeof a.yaw === 'number' && Number.isFinite(a.yaw)) m.facing ??= a.yaw;
       field.mark(id); m.players[id].placed = true; apply([]); return;
     }
     if (a.t === 'wall') {
-      const at = field.here(id);
       if (id !== 'p1' || m.phase !== 'lobby') return;
+      // Usually the spot on the floor the host is pointing at; otherwise where they stand.
+      const near = (p: Vec) => [...m.walls.flatMap(([q, w]) => [q, w]), ...(m.corner ? [m.corner] : [])].find((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.35);
+      const raw = Array.isArray(a.at) && a.at.every((n) => Number.isFinite(n) && Math.abs(n) < 200) ? ([a.at[0], a.at[1]] as Vec) : field.here(id);
+      const met = raw && near(raw), at = met || raw; // meets corners that are already there, so rooms close up
       if (a.do === 'clear') { m.walls = []; m.corner = null; }
       else if (a.do === 'undo') { // back one tap, so marking can go on from the corner before
         if (!m.corner) m.walls.pop(); else m.corner = m.walls.at(-1)?.[1] === m.corner ? m.walls.pop()![0] : null;
       }
+      else if (a.do === 'stop') m.corner = null;
       else if (at) {
-        const far = !m.corner || Math.hypot(at[0] - m.corner[0], at[1] - m.corner[1]) >= 0.8;
-        if (!far) { apply([{ t: 'refused', id, why: 'Walk to the other end of the wall first' }]); return; }
-        if (m.corner && m.walls.length < 40) m.walls.push([m.corner, at]);
-        m.corner = a.do === 'end' ? null : at;
+        const far = !m.corner || Math.hypot(at[0] - m.corner[0], at[1] - m.corner[1]) >= 0.4;
+        if (!far) { apply([{ t: 'refused', id, why: 'Point at the other end of the wall first' }]); return; }
+        if (m.corner && m.walls.length < 40) m.walls.push(a.low ? [m.corner, at, LOW] : [m.corner, at]);
+        m.corner = m.corner && met ? null : at; // reached a corner that was already there: that wall is finished
       }
+      m.useWalls = m.walls.length > 0;
       apply([]); return;
     }
     if (a.t === 'revive' && a.on) {
@@ -119,6 +126,7 @@ export function hostSession(name: string, h: Handlers, online: boolean): Promise
     }
     for (const [id, at] of heard) if (now() - at > 8000) { heard.delete(id); leave(m, id); apply([]); }
     field.walls = m.phase === 'live' && m.useWalls ? m.walls : [];
+    field.ceiling = m.indoor ? CEILING : 0;
     if (needsSpot(m)) for (const p of Object.values(m.players)) {
       const metres = field.fromZone(p.id);
       p.placed = metres !== null;

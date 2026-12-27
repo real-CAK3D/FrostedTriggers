@@ -2,7 +2,9 @@
 import * as THREE from 'three';
 import { WEAPONS, type WeaponId, type Zone } from './catalog';
 import type { Camera } from './camera';
-import { arc, heightAt, THROW, THROWN, type Kind } from './field';
+import { Effects, wallMesh, type Flip } from './effects';
+import { from as shifted, THROWN, type Kind, type Vec, type Wall } from './field';
+import { CEILING, HIGH, place, whereAt, type Flight } from './flight';
 import { buildDrone, type DroneKind, buildThrown, caseMaterial, loadGun, loadThrown, type Gun } from './guns3d';
 
 const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
@@ -31,28 +33,6 @@ function smokeTexture() {
   }
   return new THREE.CanvasTexture(c);
 }
-let flames: THREE.Texture[] | null = null;
-/** Three flame shapes: white-yellow at the foot, deep orange at the tip. Drawn small to large, softened by shadow blur so it also works on iPhones. */
-function flameMaps() {
-  return (flames ??= [3, 11, 23].map((seed) => {
-    const c = document.createElement('canvas'), g = c.getContext('2d')!, rnd = (i: number) => Math.abs((Math.sin(seed * 12.9 + i * 78.2) * 43758.5) % 1);
-    c.width = 128; c.height = 256;
-    const layer = (w: number, h: number, colour: string, soft: number) => {
-      for (let i = 0; i < 3; i++) {
-        const cx = 64 + (i - 1) * w * 0.8, ww = w * (0.8 + rnd(i) * 0.4), hh = h * (i === 1 ? 1 : 0.6 + rnd(i + 5) * 0.25), bend = (rnd(i + 9) - 0.5) * 34;
-        // Only the shadow lands on the picture: a soft-edged flame.
-        g.shadowColor = colour; g.shadowBlur = soft * 2; g.shadowOffsetX = 1000;
-        g.beginPath(); g.moveTo(cx - 1000, 244);
-        g.bezierCurveTo(cx - 1000 - ww * 1.5, 236, cx - 1000 - ww * 1.1, 244 - hh * 0.45, cx - 1000 + bend, 244 - hh);
-        g.bezierCurveTo(cx - 1000 + ww * 0.7 + bend * 0.5, 244 - hh * 0.5, cx - 1000 + ww * 1.6, 236, cx - 1000, 244);
-        g.fill();
-      }
-    };
-    layer(24, 212, 'rgba(214,52,6,.85)', 7); layer(17, 158, 'rgba(255,122,16,1)', 6); layer(11, 104, 'rgba(255,205,80,1)', 5); layer(6, 56, 'rgba(255,248,215,1)', 4);
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }));
-}
 function dangerRing(color: number, radius: number) {
   const g = new THREE.Group(), mat = (opacity: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
   const edge = new THREE.Mesh(new THREE.RingGeometry(0.973, 1, 72), mat(0.8)), fill = new THREE.Mesh(new THREE.CircleGeometry(1, 72), mat(0.16)), core = new THREE.Mesh(new THREE.RingGeometry(0.05, 0.07, 32), mat(0.9));
@@ -62,7 +42,7 @@ function dangerRing(color: number, radius: number) {
   g.scale.set(radius, 1, radius);
   return g;
 }
-interface Grenade { kind: Kind; burning: number; spawn: number; flames: { s: THREE.Sprite; x: number; y: number; tall: number; beat: number; from: number }[]; at: [number, number]; me: [number, number]; launch: number; dir: [number, number]; t0: number; a: ReturnType<typeof arc>; body: THREE.Object3D; ring: THREE.Group; where: [number, number] }
+interface Grenade { kind: Kind; burning: number; spawn: number; flames: { f: Flip; tall: number }[]; from: Vec; path: Flight; t0: number; last: number; bounced: number; tumble: THREE.Vector3; body: THREE.Object3D; ring: THREE.Group; shade: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; spot: Vec; where: [number, number] }
 
 /** An imaginary studio: the camera picture all around, with soft lamps so edges catch the light. */
 class Room {
@@ -96,7 +76,7 @@ class Room {
   }
 }
 
-export interface DroneView { obj: THREE.Group; pos: THREE.Vector3 }
+export interface DroneView { obj: THREE.Group; pos: THREE.Vector3; push: THREE.Vector3; pushing: THREE.Vector3; tilt: THREE.Vector3; shade: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> }
 
 export class View {
   aiming = false;
@@ -124,6 +104,9 @@ export class View {
   private puffs: { s: THREE.Sprite; v: THREE.Vector3; life: number; full: number; grow: number; solid: number }[] = [];
   private aimArc = new THREE.Group();
   private smoke = smokeTexture();
+  tall = 1.5; // how high this phone is held, in metres above the floor
+  fx = new Effects((at, size, life, grow, v, color, solid, glow = false) => this.puff(at, this.smoke, size, life, grow, glow, v, color, this.fx.site, solid));
+  onBounce: (at: THREE.Vector3, speed: number, on: string, kind: Kind) => void = () => {};
   private r: THREE.WebGLRenderer;
   private world = new THREE.Scene();
   private worldCam = new THREE.PerspectiveCamera(60, 1, 0.05, 100);
@@ -140,7 +123,6 @@ export class View {
   private flash: THREE.Sprite;
   private flashLight = new THREE.PointLight(0xffb060, 0, 3);
   private cases: { m: THREE.Mesh; v: THREE.Vector3; spin: THREE.Vector3; life: number }[] = [];
-  private sparks: { m: THREE.Points; v: Float32Array; life: number }[] = [];
   private beams: { m: THREE.Mesh; life: number }[] = [];
   private back = 0; private up = 0; private shotAge = 9; private aim = 0; private raise = 1;
   private reload = { from: 0, ms: 0 };
@@ -162,7 +144,7 @@ export class View {
     this.holder.add(this.flash, this.flashLight);
     this.hands.add(this.holder, this.hand, this.keyLight);
     this.buildArc();
-    this.world.add(this.ground, this.aimArc);
+    this.ground.add(this.fx.site, this.aimArc); this.world.add(this.ground);
     addEventListener('resize', () => this.resize());
     this.resize();
   }
@@ -274,31 +256,63 @@ export class View {
     let best: ReturnType<View['droneAt']> = null;
     for (const [id, d] of this.drones) {
       if (!d.obj.visible) continue;
-      const along = d.pos.dot(dir);
+      const along = d.obj.position.dot(dir);
       if (along < 0 || (best && along > best.metres)) continue;
       const point = dir.clone().multiplyScalar(along);
-      if (point.distanceTo(d.pos) > 0.46) continue;
+      if (point.distanceTo(d.obj.position) > 0.46) continue;
       const lens = d.obj.getObjectByName('eye')!, eye = lens.getWorldPosition(new THREE.Vector3());
       const closest = dir.clone().multiplyScalar(eye.dot(dir)).distanceTo(eye);
-      best = { id, zone: closest < lens.userData.size ? 'head' : point.distanceTo(d.pos) > 0.31 ? 'arm' : point.y < d.pos.y - 0.04 ? 'gut' : 'chest', metres: along, point };
+      best = { id, zone: closest < lens.userData.size ? 'head' : point.distanceTo(d.obj.position) > 0.31 ? 'arm' : point.y < d.obj.position.y - 0.04 ? 'gut' : 'chest', metres: along, point };
     }
     return best;
   }
   addDrone(id: string, kind: DroneKind): DroneView {
-    const d = { obj: buildDrone(kind), pos: new THREE.Vector3() };
-    this.world.add(d.obj);
+    const d: DroneView = { obj: buildDrone(kind), pos: new THREE.Vector3(), push: new THREE.Vector3(), pushing: new THREE.Vector3(), tilt: new THREE.Vector3(), shade: this.fx.shadow() };
+    this.world.add(d.obj, d.shade);
     this.drones.set(id, d);
     return d;
   }
-  clearDrones() { this.drones.forEach((d) => this.world.remove(d.obj)); this.drones.clear(); }
-  burst(at: THREE.Vector3, big: boolean) {
-    const n = big ? 90 : 16, p = new Float32Array(n * 3), v = new Float32Array(n * 3);
-    for (let i = 0; i < n * 3; i++) { p[i] = at.getComponent(i % 3); v[i] = (Math.random() - 0.5) * (big ? 7 : 4); }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3));
-    const m = new THREE.Points(g, new THREE.PointsMaterial({ color: big ? 0xff9a3c : 0xffd98a, size: big ? 0.07 : 0.035, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
-    this.world.add(m);
-    this.sparks.push({ m, v, life: big ? 0.8 : 0.35 });
+  clearDrones() { this.drones.forEach((d) => { this.world.remove(d.obj, d.shade); d.shade.material.dispose(); }); this.drones.clear(); }
+  /** From this view's own directions to the real place, and back. */
+  toSite(p: THREE.Vector3) { return this.fx.site.worldToLocal(p.clone()); }
+  private turnToSite(d: THREE.Vector3) { return d.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), this.north); }
+  /** Knocks a drone back; it swings and steadies itself. */
+  knock(id: string, way: THREE.Vector3, power: number) { const d = this.drones.get(id); if (!d) return; d.pushing.addScaledVector(way, power); d.tilt.add(new THREE.Vector3((Math.random() - 0.5) * power, 0, (Math.random() - 0.5) * power)); }
+  hitSparks(at: THREE.Vector3) { const p = this.toSite(at); this.fx.flare(p, 16, 5, undefined, 0.6); this.fx.spray(p, 4, 2.5, [0.004, 0.014]); }
+  /** A drone is shot down: a copy falls while the real one waits to come back. */
+  crash(id: string) {
+    const d = this.drones.get(id); if (!d) return;
+    const copy = d.obj.clone(true); copy.visible = true; this.site(); const away = this.turnToSite(d.obj.position.clone().setY(0).normalize());
+    copy.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.north));
+    this.fx.wreck(copy, this.toSite(d.obj.position), away.multiplyScalar(1.6 + Math.random() * 1.6).setY(1.2).add(this.turnToSite(d.pushing).clampLength(0, 9))); d.push.set(0, 0, 0); d.pushing.set(0, 0, 0);
   }
+  /** A fine red mist where a round meets somebody. */
+  mist(o: { x: number; y: number }, metres: number) {
+    const way = new THREE.Vector3(Math.tan(o.x), Math.tan(o.y), -1).normalize().applyQuaternion(this.look), at = this.toSite(way.clone().multiplyScalar(metres)), back = this.turnToSite(way).negate();
+    for (let i = 0; i < 6; i++) this.puff(at, this.smoke, 0.1 + Math.random() * 0.1, 0.35 + Math.random() * 0.35, 0.5, false, back.clone().multiplyScalar(Math.random() * 1.6).add(new THREE.Vector3((Math.random() - 0.5) * 1.2, Math.random() * 0.8, (Math.random() - 0.5) * 1.2)), 0x8c0d0d, this.fx.site, 0.6);
+  }
+  /** Follows a round to the first marked wall, or the floor. Null when it flies off into the distance. */
+  private meets(from: THREE.Vector3, way: THREE.Vector3, max: number): { metres: number; at: THREE.Vector3; facing: THREE.Vector3 } | null {
+    const p = this.toSite(from), d = this.turnToSite(way), { walls, indoor } = this.fx; let far = max, facing: THREE.Vector3 | null = null;
+    if (d.y < -0.02 && p.y / -d.y < far) { far = p.y / -d.y; facing = new THREE.Vector3(0, 1, 0); }
+    if (indoor && walls.length && d.y > 0.02 && (CEILING - p.y) / d.y < far) { far = (CEILING - p.y) / d.y; facing = new THREE.Vector3(0, -1, 0); }
+    for (const [a, b, h] of walls) {
+      const ex = b[0] - a[0], ez = -(b[1] - a[1]), det = d.x * ez - d.z * ex; if (Math.abs(det) < 1e-6) continue;
+      const ax = a[0] - p.x, az = -a[1] - p.z, t = (ax * ez - az * ex) / det, u = (ax * d.z - az * d.x) / det;
+      if (t <= 0.05 || t >= far || u < 0 || u > 1 || p.y + d.y * t > (h ?? (indoor ? CEILING : HIGH)) || p.y + d.y * t < 0) continue;
+      far = t; facing = new THREE.Vector3(-ez, 0, ex).normalize(); if (facing.dot(d) > 0) facing.negate();
+    }
+    // Without marked walls, a far-off floor is probably behind something real.
+    return facing && (walls.length || far < 9) ? { metres: far, at: p.addScaledVector(d, far), facing } : null;
+  }
+  /** One of your rounds that missed. Returns how far it got. */
+  strike(o: { x: number; y: number }, heavy: number) {
+    this.site(); const hit = this.meets(new THREE.Vector3(0, this.worldCam.position.y, 0), new THREE.Vector3(Math.tan(o.x), Math.tan(o.y), -1).normalize().applyQuaternion(this.look), 45);
+    if (hit) this.fx.impact(hit.at, hit.facing, heavy);
+    return hit?.metres ?? 45;
+  }
+  /** Somebody else's round that missed. */
+  stray(from: THREE.Vector3, way: THREE.Vector3) { this.site(); const hit = this.meets(from, way, 40); if (hit) this.fx.impact(hit.at, hit.facing, 0.5); }
   /** A drone shooting back. */
   beam(from: THREE.Vector3, hit: boolean) {
     const to = new THREE.Vector3(hit ? 0.05 : (Math.random() < 0.5 ? -1 : 1) * 0.7, hit ? -0.2 : 0.3, -0.3).applyQuaternion(this.look);
@@ -325,7 +339,7 @@ export class View {
   place(x: number, y: number, up: number) { return new THREE.Vector3(x, up, -y).applyAxisAngle(new THREE.Vector3(0, 1, 0), -this.north); }
   muzzleFlash(at: THREE.Vector3) { this.puff(at, this.flash.material.map!, 0.7, 0.09, 0, true); }
 
-  private puff(at: THREE.Vector3, map: THREE.Texture, size: number, life: number, grow: number, glow: boolean, v = new THREE.Vector3(), color = 0xffffff, scene: THREE.Scene = this.world, solid = 0.9) {
+  private puff(at: THREE.Vector3, map: THREE.Texture, size: number, life: number, grow: number, glow: boolean, v = new THREE.Vector3(), color = 0xffffff, scene: THREE.Object3D = this.world, solid = 0.9) {
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, color, transparent: true, depthWrite: false, rotation: Math.random() * 6, blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending }));
     s.position.copy(at); s.scale.setScalar(size);
     scene.add(s);
@@ -339,90 +353,89 @@ export class View {
     this.aimArc.add(dots, dangerRing(0xff6a13, 1));
     this.aimArc.visible = false;
   }
-  /** Shows where a throw would land while the grenade button is held. */
-  showArc(launch: number | null, yaw = 0, kind: Kind = 'frag') {
-    this.aimArc.visible = launch !== null;
-    if (launch === null) return;
-    const a = arc(launch), dots = this.aimArc.getObjectByName('dots') as THREE.InstancedMesh, m = new THREE.Matrix4();
-    this.aimArc.rotation.y = yaw;
-    for (let i = 0; i < dots.count; i++) { const t = (0.1 + ((i + 1) / dots.count) * 0.9) * a.time, s = 0.35 + i * 0.06; dots.setMatrixAt(i, m.makeScale(s, s, s).setPosition(0, heightAt(launch, t) - THROW.height, -a.out * t)); }
+  /** Shows where a throw would go, bounces and all, while the grenade button is held. */
+  showArc(path: Flight | null, kind: Kind = 'frag') {
+    this.aimArc.visible = !!path;
+    if (!path) return;
+    const dots = this.aimArc.getObjectByName('dots') as THREE.InstancedMesh, m = new THREE.Matrix4(), end = Math.min(path.boom, path.legs.at(-1)![0]);
+    for (let i = 0; i < dots.count; i++) { const p = place(path, kind, (0.05 + ((i + 1) / dots.count) * 0.95) * end), s = 0.42 + i * 0.022; dots.setMatrixAt(i, m.makeScale(s, s, s).setPosition(p.x, p.z - this.tall, -p.y)); }
     dots.instanceMatrix.needsUpdate = true;
-    const ring = this.aimArc.getObjectByName('ring')!, r = THROWN[kind].radius;
-    ring.position.set(0, -THROW.height, -a.metres); ring.scale.set(r, 1, r);
+    const ring = this.aimArc.getObjectByName('ring')!, r = THROWN[kind].radius, q = place(path, kind, path.boom);
+    ring.position.set(q.x, 0.02 - this.tall, -q.y); ring.scale.set(r, 1, r);
   }
   /** `at`: where the thrower stood, in metres east and north of where you were then. */
-  addGrenade(n: number, kind: Kind, at: [number, number], yaw: number, launch: number, me: [number, number]) {
-    const a = arc(launch), body = buildThrown(kind), ring = dangerRing(kind === 'flash' ? 0xfff2c0 : 0xff2a14, THROWN[kind].radius);
+  addGrenade(n: number, kind: Kind, at: [number, number], path: Flight, me: [number, number]) {
+    this.dropGrenade(n);
+    const body = buildThrown(kind), ring = dangerRing(kind === 'flash' ? 0xfff2c0 : 0xff2a14, THROWN[kind].radius), shade = this.fx.shadow();
     if (kind === 'fire') { const f = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flash.material.map, blending: THREE.AdditiveBlending, depthWrite: false })); f.scale.setScalar(0.3); f.position.y = 0.2; body.add(f); }
-    ring.visible = false;
-    this.ground.add(body, ring);
-    this.grenades.set(n, { kind, burning: 0, spawn: 0, flames: [], at, me: [...me], launch, dir: [-Math.sin(yaw), Math.cos(yaw)], t0: performance.now(), a, body, ring, where: [0, 0] });
+    this.fx.site.add(body, ring, shade);
+    const from: Vec = [at[0] + me[0], at[1] + me[1]], end = place(path, kind, path.boom);
+    ring.position.set(from[0] + end.x, 0.02, -(from[1] + end.y));
+    this.grenades.set(n, { kind, burning: 0, spawn: 0, flames: [], from, path, t0: performance.now(), last: 0, bounced: 0, tumble: new THREE.Vector3(9, 3, 5), body, ring, shade, spot: [from[0] + end.x, from[1] + end.y], where: [0, 0] });
   }
   /** Moves grenades as they fly and as you walk. Returns the closest landing point. */
   runGrenades(me: [number, number]): { x: number; y: number; metres: number; kind: Kind; burning: boolean } | null {
     let near: ReturnType<View['runGrenades']> = null;
     for (const [n, g] of this.grenades) {
-      const t = (performance.now() - g.t0) / 1000;
-      if (g.burning ? performance.now() - g.burning > THROWN.fire.burnMs : t > 8) { this.dropGrenade(n); continue; }
-      const f = Math.min(t, g.a.time), ox = g.at[0] + g.me[0] - me[0], oy = g.at[1] + g.me[1] - me[1];
-      const roll = g.kind === 'fire' ? 0 : Math.min(0.4, Math.max(0, t - g.a.time) * 0.6), d = g.a.out * f;
-      g.body.position.set(ox + g.dir[0] * (d + roll), Math.max(0.05, heightAt(g.launch, f)) - THROW.height, -(oy + g.dir[1] * (d + roll)));
-      if (t < g.a.time) { g.body.rotation.x += 0.22; g.body.rotation.z += 0.13; }
-      const x = ox + g.dir[0] * g.a.metres, y = oy + g.dir[1] * g.a.metres, metres = Math.hypot(x, y);
+      const t = (performance.now() - g.t0) / 1000, dt = Math.min(0.1, t - g.last); g.last = t;
+      if (g.burning ? performance.now() - g.burning > THROWN.fire.burnMs : t > g.path.boom + 3) { this.dropGrenade(n); continue; }
+      const p = place(g.path, g.kind, Math.min(t, g.path.boom)), was = g.body.position.clone();
+      g.body.position.set(g.from[0] + p.x, Math.max(0.05, p.z), -(g.from[1] + p.y));
+      while (g.path.hits[g.bounced] && g.path.hits[g.bounced].t <= t) {
+        const h = g.path.hits[g.bounced++], q = whereAt(g.path, h.t), at = new THREE.Vector3(g.from[0] + q.x, Math.max(0.05, q.z), -(g.from[1] + q.y));
+        this.onBounce(at, h.speed, h.on, g.kind); g.tumble.set((Math.random() - 0.5) * 24, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 24);
+        if (h.speed > 2.5) { this.fx.flare(at, 5, 2.5, undefined, 0.4); this.fx.spray(at, 4, 1.6, [0.003, 0.01]); this.puff(at, this.smoke, 0.14, 0.7, 0.6, false, new THREE.Vector3(0, 0.3, 0), 0xa89a87, this.fx.site, 0.4); }
+      }
+      // It tumbles in the air and turns over as it rolls.
+      const go = g.body.position.clone().sub(was), rolling = p.z < 0.07 && go.y > -0.01, turn = rolling ? new THREE.Vector3(go.z, 0, -go.x).multiplyScalar(1 / 0.04) : g.tumble.clone().multiplyScalar(dt), angle = turn.length();
+      if (angle > 1e-4 && t > 0.02) g.body.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(turn.divideScalar(angle), Math.min(1.5, angle)));
+      g.shade.position.set(g.body.position.x, 0.015, g.body.position.z); g.shade.scale.setScalar(0.16 + p.z * 0.22); g.shade.material.opacity = 0.8 / (1 + p.z * 1.3);
+      const x = g.spot[0] - me[0], y = g.spot[1] - me[1], metres = Math.hypot(x, y);
       g.where = [x, y];
-      g.ring.visible = true; g.ring.position.set(x, -THROW.height + 0.02, -y);
-      if (g.burning) this.burn(g, x, y);
-      const pulse = 0.35 + 0.35 * Math.abs(Math.sin(t * (t > g.a.time ? 11 : 5)));
-      g.ring.children.forEach((c) => (((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = pulse * (c.name === 'fill' ? 0.4 : 1)));
+      if (g.burning) this.burn(g);
+      const pulse = 0.35 + 0.35 * Math.abs(Math.sin(t * (t > g.path.boom - 2 ? 11 : 5)));
+      g.ring.children.forEach((c) => (((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = pulse * (g.burning ? 0.4 : 1) * (c.name === 'fill' ? 0.4 : 1)));
       if (!near || metres < near.metres) near = { x, y, metres, kind: g.kind, burning: !!g.burning };
     }
     return near;
   }
-  private dropGrenade(n: number) { const g = this.grenades.get(n); if (g) { for (const f of g.flames) { f.s.removeFromParent(); f.s.material.dispose(); } this.ground.remove(g.body, g.ring); this.grenades.delete(n); } }
+  private dropGrenade(n: number) { const g = this.grenades.get(n); if (g) { for (const f of g.flames) this.fx.drop(f.f); g.body.removeFromParent(); g.ring.removeFromParent(); g.shade.removeFromParent(); g.shade.material.dispose(); this.grenades.delete(n); } }
   /** Returns how far away it went off, or null if this phone wasn't following it. */
   explode(n: number): number | null {
     const g = this.grenades.get(n);
     if (!g) return null;
-    const metres = Math.hypot(...g.where), at = this.place(g.where[0], g.where[1], -THROW.height + 0.5);
-    if (g.kind === 'fire') { g.burning = performance.now(); g.body.visible = false; this.burst(at, true); return metres; }
+    this.site();
+    const metres = Math.hypot(...g.where), at = new THREE.Vector3(g.spot[0], 0.5, -g.spot[1]), fire = this.flash.material.map!, stage = this.fx.site;
+    const pushAll = (power: number) => { for (const [id, d] of this.drones) { const off = d.obj.position.clone().sub(this.fx.site.localToWorld(at.clone())), far = off.length(); if (far < 9) this.knock(id, off.normalize().setY(0.5), (power * (9 - far)) / 9); } };
+    if (g.kind === 'fire') { g.burning = performance.now(); g.body.visible = g.shade.visible = false; this.fx.flare(at, 40, 6); this.fx.shine(at, 40, true); this.fx.flip('boom', at.clone().setY(0), 3.4, { fps: 36, life: 1.7 }); return metres; }
     this.dropGrenade(n);
-    const fire = this.flash.material.map!, out = (s: number) => new THREE.Vector3((Math.random() - 0.5) * s, Math.random() * s * 0.6, (Math.random() - 0.5) * s);
     if (g.kind === 'flash') {
-      this.puff(at, fire, 14, 0.22, 30, true); this.puff(at, this.smoke, 6, 0.3, 20, true);
-      for (let i = 0; i < 7; i++) this.puff(at.clone().add(out(0.8)), this.smoke, 0.9, 1.4 + Math.random(), 1, false, out(1.6), 0xd8d6d0);
-      this.burst(at, true);
+      const out = (k: number) => new THREE.Vector3((Math.random() - 0.5) * k, Math.random() * k * 0.6, (Math.random() - 0.5) * k);
+      this.puff(at, fire, 14, 0.22, 30, true, undefined, 0xffffff, stage); this.puff(at, this.smoke, 6, 0.3, 20, true, undefined, 0xffffff, stage);
+      for (let i = 0; i < 9; i++) this.puff(at.clone().add(out(0.8)), this.smoke, 0.9, 1.4 + Math.random() * 1.6, 1, false, out(1.8), 0xd8d6d0, stage, 0.6);
+      this.fx.flare(at, 90, 11); this.fx.shine(at, 260); pushAll(3);
       this.shake = Math.max(this.shake, Math.min(0.5, 3 / (metres + 3)));
       return metres;
     }
-    this.puff(at, fire, 9, 0.16, 20, true);
-    for (let i = 0; i < 9; i++) this.puff(at.clone().add(out(1.2)), this.smoke, 1.6, 0.35 + Math.random() * 0.25, 7, true, out(7), 0xff8a30);
-    for (let i = 0; i < 16; i++) this.puff(at.clone().add(out(1.8)), this.smoke, 1.8, 1.8 + Math.random() * 1.8, 1.6, false, out(3.2), i % 3 ? 0x55504a : 0x2b2825);
-    this.burst(at, true); this.burst(at, true);
+    this.puff(at, fire, 8, 0.13, 26, true, undefined, 0xffffff, stage);
+    this.fx.blast(at); pushAll(9);
     this.shake = Math.max(this.shake, Math.min(1, 7 / (metres + 3)));
     return metres;
   }
-  /** A patch of flickering flames standing on the ground, with sparks and dark smoke above. */
-  private burn(g: Grenade, x: number, y: number) {
-    const now = performance.now(), r = THROWN.fire.radius, size = Math.min(1, (now - g.burning) / 450) * Math.min(1, Math.max(0, THROWN.fire.burnMs - now + g.burning) / 900);
-    if (!g.flames.length) for (let i = 0; i < 44; i++) {
-      const a = i * 2.39996, d = Math.sqrt((i + 0.5) / 44) * r * 0.94; // evenly spread
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: flameMaps()[i % 3], transparent: true, depthWrite: false, blending: i % 3 ? THREE.NormalBlending : THREE.AdditiveBlending }));
-      s.center.set(0.5, 0.04);
-      this.world.add(s);
-      g.flames.push({ s, x: Math.cos(a) * d, y: Math.sin(a) * d, tall: (0.75 + Math.random() * 0.75) * (1.25 - (d / r) * 0.6), beat: 6 + Math.random() * 6, from: Math.random() * 9 });
+  /** A patch of real-looking fire on the ground, with embers and dark smoke above. */
+  private burn(g: Grenade) {
+    const now = performance.now(), r = THROWN.fire.radius, size = Math.min(1, (now - g.burning) / 450) * Math.min(1, Math.max(0, THROWN.fire.burnMs - now + g.burning) / 900), [x, y] = g.spot, n = this.battery ? 7 : 12;
+    if (!g.flames.length) for (let i = 0; i < n; i++) {
+      const a = i * 2.39996, d = Math.sqrt((i + 0.3) / n) * r * 0.86, tall = (1.9 + Math.random() * 0.9) * (1.25 - (d / r) * 0.55), f = this.fx.flip('fire', new THREE.Vector3(x + Math.cos(a) * d, -0.12, -(y + Math.sin(a) * d)), tall, { age: Math.random() * 2, fps: 22 + Math.random() * 7 });
+      if (f) g.flames.push({ f, tall });
     }
-    for (const f of g.flames) {
-      const t = (now / 1000) * f.beat + f.from, h = f.tall * size * (0.82 + 0.2 * Math.sin(t) + 0.14 * Math.sin(t * 2.7));
-      f.s.position.copy(this.place(x + f.x, y + f.y, -THROW.height));
-      f.s.scale.set(Math.max(0.01, (0.62 + 0.09 * Math.sin(t * 1.6)) * size), Math.max(0.01, h), 1);
-      f.s.material.opacity = 0.92 * size;
-      f.s.material.rotation = 0.1 * Math.sin(t * 0.7);
-    }
+    for (const { f, tall } of g.flames) { const s = Math.max(0.01, tall * size); f.m.material.uniforms.size.value.set(s * 1.15, s); f.m.material.uniforms.solid.value = size; }
     if (now < g.spawn) return;
-    g.spawn = now + 90;
-    const spot = () => (Math.random() - 0.5) * r * 1.2;
-    this.puff(this.place(x + spot(), y + spot(), -0.7), this.smoke, 0.9, 1.7, 0.9, false, new THREE.Vector3(0, 1.5, 0), 0x1c1a18, this.world, 0.4);
-    this.puff(this.place(x + spot(), y + spot(), -1), this.smoke, 0.05, 0.9, 0, true, new THREE.Vector3((Math.random() - 0.5) * 0.8, 2.4, 0), 0xffb040);
+    g.spawn = now + 90; if (size > 0.3) this.fx.shine(new THREE.Vector3(x, 0.3, -y), 22 * size, true);
+    const spot = () => (Math.random() - 0.5) * r * 1.2, at = (up: number) => new THREE.Vector3(x + spot(), up, -(y + spot()));
+    this.puff(at(1), this.smoke, 0.9, 1.9, 0.9, false, new THREE.Vector3(0, 1.5, 0), 0x1c1a18, this.fx.site, 0.32);
+    this.puff(at(0.5), this.smoke, 0.05, 0.9, 0, true, new THREE.Vector3((Math.random() - 0.5) * 0.8, 2.4, 0), 0xffb040, this.fx.site);
+    if (!g.flames.length) for (let i = 0; i < 3; i++) this.puff(at(0.3), this.smoke, 0.8, 0.6, 0.4, true, new THREE.Vector3(0, 2, 0), 0xff7a20, this.fx.site);
   }
   clearGrenades() { for (const n of [...this.grenades.keys()]) this.dropGrenade(n); this.showArc(null); }
 
@@ -439,7 +452,7 @@ export class View {
           for (let i = 0; i < y.count; i++) c.set([1, 1, 1, 1 - (y.getY(i) - min.y) / (max.y - min.y)], i * 4);
           g.setAttribute('color', new THREE.BufferAttribute(c, 4));
         }
-        const m = new THREE.MeshBasicMaterial({ transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, vertexColors: fade }), o = new THREE.Mesh(g, m); o.renderOrder = -1; paint.push(m); obj.add(o); return o;
+        const m = new THREE.MeshBasicMaterial({ transparent: true, opacity, depthWrite: false, depthTest: false, side: THREE.DoubleSide, vertexColors: fade }), o = new THREE.Mesh(g, m); o.renderOrder = -1; paint.push(m); obj.add(o); return o;
       };
       part(new THREE.RingGeometry(radius - 0.12, radius + 0.06, 72), 0.95, false).rotation.x = -Math.PI / 2;
       part(new THREE.CylinderGeometry(radius, radius, radius > 2 ? 1.5 : 0.5, 72, 1, true).translate(0, radius > 2 ? 0.75 : 0.25, 0), 0.34, true);
@@ -451,26 +464,45 @@ export class View {
   }
   dropPost(id: string) { const p = this.posts.get(id); if (!p) return; this.ground.remove(p.obj); p.obj.children.forEach((o) => (o as THREE.Mesh).geometry.dispose()); p.paint.forEach((m) => m.dispose()); this.posts.delete(id); }
   postIds() { return [...this.posts.keys()]; }
-  private walls: THREE.Group | null = null;
+  private walls = new THREE.Group();
   private wallsKey = '';
-  /** Shows where the marked walls are: a strip on the ground and a short post at each end. `spot` uses the same count as Motion.pos. */
-  setWalls(walls: [[number, number], [number, number]][], spot: [number, number]) {
-    const key = JSON.stringify([walls, spot]);
+  private paint: { sheet: THREE.MeshBasicMaterial; edge: THREE.LineBasicMaterial; low: THREE.MeshBasicMaterial } | null = null;
+  /** Tells the effects where the marked walls are. During a match they are invisible but solid; while setting up they are shown. `spot` uses the same count as Motion.pos. */
+  setWalls(walls: Wall[], spot: Vec, indoor = false, shown = false) {
+    const key = JSON.stringify([walls, spot, indoor, shown]);
     if (key === this.wallsKey) return;
     this.wallsKey = key;
-    if (this.walls) { this.ground.remove(this.walls); this.walls.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); this.walls = null; }
-    if (!walls.length) return;
-    const g = (this.walls = new THREE.Group()), paint = new THREE.MeshBasicMaterial({ color: 0xc5d5de, transparent: true, opacity: 0.8, depthWrite: false });
-    for (const [a, b] of walls) {
-      const long = Math.hypot(b[0] - a[0], b[1] - a[1]), strip = new THREE.Mesh(new THREE.BoxGeometry(long, 0.02, 0.1), paint);
-      strip.position.set((a[0] + b[0]) / 2, 0, -(a[1] + b[1]) / 2); strip.rotation.y = Math.atan2(b[1] - a[1], b[0] - a[0]); g.add(strip);
-      for (const p of [a, b]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.6, 12), paint); post.position.set(p[0], 0.3, -p[1]); g.add(post); }
-    }
-    g.userData.spot = spot; this.ground.add(g);
+    const here = shifted(walls, [-spot[0], -spot[1]]);
+    this.fx.setWalls(here, indoor);
+    this.walls.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); this.walls.clear(); this.fx.site.add(this.walls);
+    if (shown) for (const [a, b, h] of here) this.walls.add(this.sheet(a, b, h, indoor));
   }
+  private sheet(a: Vec, b: Vec, h: number | undefined, indoor: boolean) {
+    if (!this.paint) {
+      const c = document.createElement('canvas'), g = c.getContext('2d')!; c.width = c.height = 128; g.fillStyle = 'rgba(197,213,222,.2)'; g.fillRect(0, 0, 128, 128); g.strokeStyle = 'rgba(237,244,247,.65)'; g.lineWidth = 3; g.strokeRect(0, 0, 128, 128);
+      const map = new THREE.CanvasTexture(c); map.wrapS = map.wrapT = THREE.RepeatWrapping; const see = { map, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4 };
+      this.paint = { sheet: new THREE.MeshBasicMaterial(see), low: new THREE.MeshBasicMaterial({ ...see, color: 0xff9a5a }), edge: new THREE.LineBasicMaterial({ color: 0xedf4f7 }) };
+    }
+    const high = h ?? (indoor ? CEILING : HIGH), o = wallMesh(a, b, high, h ? this.paint.low : this.paint.sheet), uv = o.geometry.attributes.uv, long = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * long * 2, uv.getY(i) * high * 2); // half-metre squares, so size is easy to judge
+    o.add(new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry), this.paint.edge)); return o;
+  }
+  private ghost: THREE.Mesh | null = null;
+  private pin: THREE.Group | null = null;
+  /** While marking: a pin where you are pointing, and the wall you would get. Both ends in Motion.pos terms. */
+  preview(at: Vec | null, corner: Vec | null, low: number | undefined, indoor: boolean) {
+    if (this.ghost) { this.ghost.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); this.ghost.removeFromParent(); this.ghost = null; }
+    if (!this.pin) { this.pin = dangerRing(0xff6a13, 0.16); const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 10).translate(0, 0.25, 0), new THREE.MeshBasicMaterial({ color: 0xff6a13 })); this.pin.add(stem); this.fx.site.add(this.pin); }
+    this.pin.visible = !!at; if (!at) return;
+    this.pin.position.set(at[0], 0.02, -at[1]);
+    if (corner && Math.hypot(at[0] - corner[0], at[1] - corner[1]) > 0.1) this.fx.site.add((this.ghost = this.sheet(corner, at, low, indoor)));
+  }
+  private me: Vec = [0, 0];
+  /** Lines the real place up with this phone. */
+  private site() { this.ground.rotation.y = -this.north; this.fx.site.position.set(-this.me[0], -this.tall, this.me[1]); this.ground.updateMatrixWorld(true); }
   runPosts(me: [number, number]) {
-    if (this.walls) { const at = this.walls.userData.spot; this.walls.position.set(at[0] - me[0], -THROW.height + 0.03, -(at[1] - me[1])); }
-    for (const p of this.posts.values()) p.obj.position.set(p.at[0] - me[0], -THROW.height + 0.03, -(p.at[1] - me[1])); }
+    this.me = [me[0], me[1]]; this.site();
+    for (const p of this.posts.values()) p.obj.position.set(p.at[0] - me[0], 0.03 - this.tall, -(p.at[1] - me[1])); }
   screenOf(p: THREE.Vector3): { x: number; y: number; ahead: boolean } {
     const local = p.clone().applyQuaternion(this.look.clone().invert());
     const f = this.cam.screenFocal, z = Math.max(0.01, Math.abs(local.z));
@@ -569,14 +601,7 @@ export class View {
       if ((s.life -= dt) > 0) return true;
       this.hands.remove(s.m); s.m.geometry.dispose(); return false;
     });
-    this.sparks = this.sparks.filter((s) => {
-      const p = s.m.geometry.attributes.position.array as Float32Array;
-      for (let i = 0; i < p.length; i++) { if (i % 3 === 1) s.v[i] -= 6 * dt; p[i] += s.v[i] * dt; }
-      s.m.geometry.attributes.position.needsUpdate = true;
-      (s.m.material as THREE.PointsMaterial).opacity = Math.min(1, s.life * 3);
-      if ((s.life -= dt) > 0) return true;
-      this.world.remove(s.m); s.m.geometry.dispose(); return false;
-    });
+    this.fx.few = this.battery; this.fx.frame(dt);
     this.beams = this.beams.filter((b) => {
       (b.m.material as THREE.MeshBasicMaterial).opacity = b.life / 0.14;
       if ((b.life -= dt) > 0) return true;
@@ -600,7 +625,10 @@ export class View {
     this.lowAt += ((this.low ? 1 : 0) - this.lowAt) * ease(this.low ? 13 : 8, dt);
     this.worldCam.position.y = -0.75 * this.lowAt; // everything rises as you drop
     for (const d of this.drones.values()) {
-      d.obj.position.copy(d.pos); d.obj.lookAt(0, 0, 0);
+      // Knocked back by hits and blasts, then pulled home as if on a spring.
+      d.pushing.addScaledVector(d.push, -26 * dt).multiplyScalar(1 - Math.min(1, 3.4 * dt)); d.push.addScaledVector(d.pushing, dt); d.tilt.multiplyScalar(1 - Math.min(1, 2.6 * dt));
+      d.obj.position.copy(d.pos).add(d.push); d.obj.position.y = Math.max(0.35 - this.tall, d.obj.position.y); d.obj.lookAt(0, 0, 0); d.obj.rotateX(d.tilt.x * 0.4 * Math.sin(now / 70)); d.obj.rotateZ(d.tilt.z * 0.4 * Math.cos(now / 80));
+      const up = d.obj.position.y + this.tall; d.shade.visible = d.obj.visible; d.shade.position.set(d.obj.position.x, 0.02 - this.tall, d.obj.position.z); d.shade.scale.setScalar(0.8 + up * 0.3); d.shade.material.opacity = 0.65 / (1 + up * 0.7);
       d.obj.traverse((o) => { if (o.name.startsWith('blade')) o.rotateY(38 * dt); });
     }
 
@@ -630,10 +658,17 @@ export class Motion {
   gps: { home: [number, number]; acc: number } | null = null;
   private watching = false;
 
+  indoors = false; // GPS wanders by metres inside, so only steps count there
+  private bias = 0; private raw: number | null = null; private fixed = false;
+  /** The phone is pointing in this direction right now. Corrects the compass from here on, so every phone agrees. */
+  aim(yaw: number) { this.view.north = yaw - this.heading; this.bias = this.raw === null ? 0 : this.view.north - this.raw; this.fixed = this.compass = true; }
+  forget() { this.fixed = false; this.bias = 0; }
   private north(offset: number) {
+    if (this.raw === null && this.fixed) this.bias = this.view.north - offset;
+    this.raw = offset; offset += this.bias;
     // Compasses jitter, so ease towards each reading.
     const d = Math.atan2(Math.sin(offset - this.view.north), Math.cos(offset - this.view.north));
-    this.view.north += this.compass ? d * 0.04 : d;
+    this.view.north += this.compass ? d * (this.fixed ? 0.003 : 0.04) : d; // once lined up, the compass only stops slow drift
     this.compass = true;
   }
   /** Direction faced, measured from north. */
@@ -652,7 +687,7 @@ export class Motion {
       // Keep counting from where the steps had got to, so places already marked stay put.
       if (!this.gps) { this.gps = { home: [la - this.pos[1] / 111320, lo - this.pos[0] / (111320 * Math.cos((la * Math.PI) / 180))], acc }; done(true); return; }
       this.gps.acc = acc;
-      if (acc > 30) return;
+      if (acc > 30 || this.indoors) return;
       const n = (la - this.gps.home[0]) * 111320, e = (lo - this.gps.home[1]) * 111320 * Math.cos((la * Math.PI) / 180), k = 0.2 * Math.min(1, 8 / acc);
       this.pos = [this.pos[0] + (e - this.pos[0]) * k, this.pos[1] + (n - this.pos[1]) * k];
     }, (e) => { if (e.code === 1) { this.watching = false; done(false); } }, { enableHighAccuracy: true, maximumAge: 500 });

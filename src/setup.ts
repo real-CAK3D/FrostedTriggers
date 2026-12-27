@@ -1,0 +1,48 @@
+// The room setup page: a full camera view with one step at a time. Only the wording and buttons live here.
+import { len, type Vec, type Wall } from './field';
+import type { Match } from './rules';
+
+export type Step = 'spot' | 'walls' | 'people' | 'test';
+export const STEPS: [Step, string][] = [['spot', 'Spot'], ['walls', 'Walls'], ['people', 'Players'], ['test', 'Test']];
+export interface Here { host: boolean; me: string; placed: boolean; at: Vec | null; you: Vec; yaw: number; low: boolean; tall: number; esc: (s: string) => string }
+
+/** A small plan of the marked walls, north up, with the shared spot as a dot and you as an arrow. */
+export function plan(walls: Wall[], you?: { at: Vec; yaw: number }, extra: Vec[] = []) {
+  const all = [[0, 0] as Vec, ...walls.flatMap(([a, b]) => [a, b]), ...extra, ...(you ? [you.at] : [])], xs = all.map((p) => p[0]), ys = all.map((p) => -p[1]), pad = 1, x = Math.min(...xs) - pad, y = Math.min(...ys) - pad, w = Math.max(...xs) + pad - x, h = Math.max(...ys) + pad - y, n = (v: number) => Number(v).toFixed(2), big = Math.max(w, h);
+  return `<svg class="plan" role="img" aria-label="Plan of the marked walls" viewBox="${n(x)} ${n(y)} ${n(w)} ${n(h)}">${walls.map(([a, b, low]) => `<path class="${low ? 'low' : ''}" d="M${n(a[0])} ${n(-a[1])}L${n(b[0])} ${n(-b[1])}"/>`).join('')}<circle cx="0" cy="0" r="${n(big / 40)}"/>${you ? `<g transform="translate(${n(you.at[0])} ${n(-you.at[1])}) rotate(${Math.round((-you.yaw * 180) / Math.PI)}) scale(${n(big / 22)})"><polygon points="0,-1 .7,.8 0,.4 -.7,.8"/></g>` : ''}</svg>`;
+}
+const feet = (inches: number) => `${Math.floor(inches / 12)} ft ${inches % 12} in`;
+const act = (a: string, label: string, kind = '', off = false) => `<button class="${kind}" data-act="${a}" ${off ? 'disabled' : ''}>${label}</button>`;
+const two = (options: [string, string, boolean][]) => `<div class="pick" role="group">${options.map(([a, label, on]) => `<button data-act="${a}" aria-pressed="${on}">${label}</button>`).join('')}</div>`;
+const height = (h: Here) => `<div class="set"><div><strong>Your height</strong><small>${feet(h.tall)}. Used to measure distances on the floor</small></div><div class="pick"><button data-act="tall:-1" aria-label="Shorter">−</button><button data-act="tall:1" aria-label="Taller">+</button></div></div>`;
+
+const steps: Record<Step, (m: Match, h: Here) => string> = {
+  spot: (m, h) => !h.host ? (h.placed
+    ? `<h2>Your phone is lined up</h2><p>It now measures from the same spot and direction as the host’s. If walls look out of place later, stand here and do it again.</p>${act('setup:', 'Back to the lobby', 'big')}${act('place', 'Line up again', 'quiet')}`
+    : m.players.p1?.placed
+      ? `<h2>Line up your phone</h2><p>Stand on the host’s spot. Ask what they aimed at, put the crosshair on that exact thing, then tap.</p>${height(h)}${act('place', 'Line up my phone', 'big')}`
+      : `<h2>Waiting for the host</h2><p>The host picks the spot first. Then you stand in the same place.</p>${height(h)}`)
+    : h.placed
+      ? `<h2>Spot marked</h2><p>Leave a shoe or a cone here, and remember what you aimed at. Everyone else needs both.</p>${act('setup:walls', 'Mark the walls', 'big')}${act('fresh', m.walls.length ? 'Move the spot and clear the walls' : 'Pick another spot', 'quiet')}`
+      : `<h2>${m.facing !== null && m.walls.length ? 'Go back to your spot' : 'Pick a spot'}</h2><p>${m.facing !== null && m.walls.length ? 'Stand where you stood before, aim at the same thing and tap. Your walls are still here.' : `Stand ${m.goal === 'zone' ? 'in the middle of the zone' : 'somewhere everyone can get to'}. Put the crosshair on something that won’t move, like a door handle, then tap.`}</p>${two([['indoor:1', 'Indoors', m.indoor], ['indoor:0', 'Outdoors', !m.indoor]])}${height(h)}${act('place', 'Mark my spot', 'big')}`,
+  walls: (m, h) => {
+    if (!h.placed) return `<h2>Mark your spot first</h2><p>Walls are measured from it.</p>${act('setup:spot', 'Go to the spot', 'big')}`;
+    return `<div class="beside" id="setuplive"></div>
+    ${two([['low:0', 'Wall', !h.low], ['low:1', 'Low cover', h.low]])}
+    <div class="row">${act('wall:corner', m.corner ? 'Add corner' : 'Start here', 'big')}${m.corner ? act('wall:stop', 'New wall') : m.walls.length ? act('setup:people', 'Done with walls') : ''}</div>
+    ${m.walls.length || m.corner ? `<div class="row slim">${act('wall:undo', 'Undo', 'quiet')}${act('wall:clear', 'Clear all', 'quiet')}</div>` : ''}`;
+  },
+  people: (m, h) => {
+    const all = Object.values(m.players), scan = all.length > 2;
+    return `<h2>Line up the players</h2><p>One at a time, each player opens Line up my phone in their lobby and stands on your spot.${scan ? ' Then scan each outfit, so the game can tell people apart.' : ''}</p>
+    <ul class="list">${all.map((p) => `<li><span>${h.esc(p.name)}${p.id === h.me ? ' (you)' : ''}<small class="${p.placed ? 'good' : ''}">${p.placed ? 'Lined up' : 'Not lined up yet'}${p.id === h.me ? '' : p.look ? ', outfit scanned' : ', outfit not scanned'}</small></span>${p.id === h.me ? '' : act(`scan:${p.id}`, p.look ? 'Rescan' : 'Scan', 'quiet')}</li>`).join('')}</ul>${act('setup:test', 'Test the room', 'big')}`;
+  },
+  test: (m, h) => !h.placed ? steps.walls(m, h) : `<h2>Throw a test grenade</h2><p>${m.walls.length ? 'Aim it at a wall. It should bounce off where your real wall is. Nobody gets hurt.' : 'You have no walls marked, so it only bounces off the floor. Nobody gets hurt.'}</p><div class="row">${act('testthrow', 'Throw it', 'big')}${act('setup:', 'Finish')}</div>${m.walls.length ? `<p class="note">Walls in the wrong place? Stand on your spot, aim at the same thing as before and line up again.</p>${act('place', 'Line up again', 'quiet')}` : ''}`,
+};
+export const setupHead = (m: Match, step: Step, host: boolean) => `${host ? `<nav>${STEPS.map(([id, name]) => `<button data-act="setup:${id}" aria-current="${id === step ? 'step' : 'false'}" class="${id === 'spot' ? (m.players.p1?.placed ? 'done' : '') : id === 'walls' ? (m.walls.length ? 'done' : '') : id === 'people' ? (Object.values(m.players).length > 1 && Object.values(m.players).every((p) => p.placed) ? 'done' : '') : ''}">${name}</button>`).join('')}</nav>` : '<b>Line up</b>'}<button data-act="setup:" class="close">Close</button>`;
+export const setupBody = (m: Match, step: Step, h: Here) => steps[step](m, h);
+/** The part of the walls step that changes as you point. Kept apart so the buttons stay put under your thumb. */
+export function wallsLive(m: Match, h: Here) {
+  const far = h.at ? len([h.at[0] - h.you[0], h.at[1] - h.you[1]]) : 0, long = h.at && m.corner ? len([h.at[0] - m.corner[0], h.at[1] - m.corner[1]]) : 0;
+  return `<div><h2>${m.corner ? 'Next corner' : 'First corner'}</h2><p>${!h.at ? 'Aim lower, where the wall meets the floor.' : m.corner ? `${long.toFixed(1)} m long.` : `Aim where ${h.low ? 'the sofa, table or car' : 'the wall'} meets the floor. ${far.toFixed(1)} m away.`}</p></div>${plan(m.walls, { at: h.you, yaw: h.yaw }, m.corner ? [m.corner] : [])}`;
+}

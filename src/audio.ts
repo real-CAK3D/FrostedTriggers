@@ -190,6 +190,20 @@ export function whizz(side: number) {
   out = keep;
 }
 export const pinSound = (vol = 0.7) => { if (ctx && !play('pin', { vol })) { click(0, 2600, 0.3); click(0.12, 1700, 0.2); } };
+/** Steel hitting a floor or a wall. `speed` is in metres a second. */
+export function clink(metres: number, side: number, on: string, speed: number, glass = false) {
+  if (!ctx || glass || speed < 0.4) return;
+  const keep = out, pan = ctx.createStereoPanner(), t = ctx.currentTime + Math.min(0.2, metres / 340), v = Math.min(1, speed / 7) * Math.min(1, 4 / (metres + 2)), k = 0.92 + Math.random() * 0.16;
+  pan.pan.value = side * 0.8; pan.connect(keep); out = pan;
+  for (const [f, l, a] of [[2140, 0.1, 0.22], [3480, 0.07, 0.16], [5270, 0.045, 0.1]]) tone(t, l, v * a, f * k, f * k * 0.985);
+  hiss(t, 0.03, v * 0.5, 'bandpass', 2600, 1500, 1.5); tone(t, on === 'floor' ? 0.06 : 0.1, v * 0.5, on === 'floor' ? 190 : 130, 70);
+  out = keep;
+}
+/** A drone hitting the ground. */
+export function crash(metres: number, side: number, speed: number) {
+  if (!ctx) return; const t = ctx.currentTime, v = Math.min(1, speed / 6) * Math.min(1, 7 / (metres + 4));
+  tone(t, 0.16, v * 0.7, 120, 45); hiss(t, 0.12, v * 0.6, 'lowpass', 2400, 400); for (let i = 0; i < 4; i++) clink(metres, side, 'floor', speed * (0.9 - i * 0.2));
+}
 /** Tearing open a dressing and winding it on. */
 export const dressSound = () => { if (!ctx) return; const t = ctx.currentTime; hiss(t, 0.22, 0.3, 'bandpass', 2600, 5200, 1.2); for (let i = 0; i < 4; i++) hiss(t + 0.5 + i * 0.38, 0.2, 0.13, 'bandpass', 900, 1900, 0.9); };
 /** Straps and heavy cloth. */

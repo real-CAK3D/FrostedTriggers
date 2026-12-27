@@ -1,6 +1,7 @@
 // Where everybody is, and grenades in flight. Plain maths, no browser code.
 // Directions: x = metres east, y = metres north. Yaw is counter-clockwise from north, in radians.
 // The host runs this. Positions mix GPS, counted steps and what the cameras see.
+import { fly, lands } from './flight';
 import type { GameEvent } from './rules';
 
 export type Vec = [number, number];
@@ -22,37 +23,25 @@ export const THROWN: Record<Kind, { name: string; short: string; blurb: string; 
 };
 export const KINDS = Object.keys(THROWN) as Kind[];
 const BURN_EVERY = 500; // fire does its damage this often
-const G = 9.8;
 
 export const along = (yaw: number, d: number): Vec => [-Math.sin(yaw) * d, Math.cos(yaw) * d];
 const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1]];
 const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1]];
 export const len = (a: Vec) => Math.hypot(a[0], a[1]);
-const num = (v: unknown, limit = 1e7) => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= limit ? v : 0);
+export const num = (v: unknown, limit = 1e7) => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= limit ? v : 0);
 const vec = (v: unknown): Vec => (Array.isArray(v) ? [num(v[0]), num(v[1])] : [0, 0]);
 
-/** How a throw flies: seconds in the air and metres covered. */
-export function arc(launch: number) {
-  const a = Math.max(-1.2, Math.min(0.8, num(launch))), up = THROW.speed * Math.sin(a), out = THROW.speed * Math.cos(a);
-  const time = (up + Math.sqrt(up * up + 2 * G * THROW.height)) / G;
-  return { up, out, time, metres: out * time };
-}
-export const heightAt = (launch: number, t: number) => { const a = arc(launch); return THROW.height + a.up * t - (G / 2) * t * t; };
-/** The flattest throw that lands about this far away. */
-export function launchFor(metres: number) {
-  let best = -1.2;
-  for (let a = -1.2; a <= 0.75; a += 0.02) { best = a; if (arc(a).metres >= metres) break; }
-  return best;
-}
-
-/** A marked wall: its two ends, in metres from the spot where everybody marked their phone. */
-export type Wall = [Vec, Vec];
-const side = (a: Vec, b: Vec, p: Vec) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+/** A marked wall: its two ends, in metres from the spot where everybody marked their phone. Low cover, like a sofa or a car, also has a height. */
+export type Wall = [a: Vec, b: Vec, height?: number];
+export const side = (a: Vec, b: Vec, p: Vec) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
 /** The first wall that a straight line between two points would have to go through. */
 export const wallBetween = (walls: Wall[], p: Vec, q: Vec) => walls.find(([a, b]) => side(a, b, p) * side(a, b, q) < 0 && side(p, q, a) * side(p, q, b) <= 0);
 const LOST = 4; // metres. Further off than this, the phone really is on the other side
 
 interface Sight { v: Vec; at: number; a: Vec; b: Vec }
+/** Moves walls so they are measured from somewhere else. */
+export const from = (walls: Wall[], at: Vec): Wall[] => walls.map(([a, b, h]) => (h ? [sub(a, at), sub(b, at), h] : [sub(a, at), sub(b, at)]));
+export type Cover = 'wall' | 'low' | false;
 interface Live { id: number; kind: Kind; from: string; boomAt: number; endAt: number; burst: boolean; land: Vec; start: Record<string, { rel: Vec; pos: Vec }> }
 
 export class Field {
@@ -64,6 +53,7 @@ export class Field {
   private marks = new Map<string, Vec>(); // where each phone was, by its own count, when it stood in the zone
   private bodies = new Map<string, { at: Vec; raw: Vec }>(); // like marks, but nobody walks through a marked wall
   walls: Wall[] = [];
+  ceiling = 0; // metres, or 0 outdoors
   private count = 0;
 
   private who(id: string) {
@@ -98,11 +88,13 @@ export class Field {
       gps = add([east, north], sub(q.pos, p.pos));
       if (len(gps) > 500) return null;
     }
-    let v = gps;
+    // Phones lined up at the same spot can count from there, which is closer than two GPS fixes and works indoors.
+    const i = this.bodies.get(x), j = this.bodies.get(y), lined = i && j ? sub(j.at, i.at) : null;
+    let v = lined ?? gps;
     if (s && now - s.at < 20000) {
       const seen = add(s.v, sub(sub(q.pos, s.b), sub(p.pos, s.a)));
       // The camera is more exact, unless it is so far from the GPS that it probably mistook somebody.
-      if (!gps || len(sub(seen, gps)) < p.acc + q.acc + 12) v = seen;
+      if (!v || lined || len(sub(seen, v)) < p.acc + q.acc + 12) v = seen;
     }
     return v && (a < b ? v : [-v[0], -v[1]]);
   }
@@ -112,16 +104,16 @@ export class Field {
     for (const id of ids) { const v = this.between(id, from, now); if (v) out[id] = v; }
     return out;
   }
-  toss(kind: Kind, from: string, yaw: number, launch: number, ids: string[], now: number): GameEvent {
-    const a = arc(launch), start: Live['start'] = {};
-    for (const id of ids) { const rel = this.between(from, id, now); if (rel) start[id] = { rel, pos: this.who(id).pos }; }
-    const boomAt = now + a.time * 1000 + THROWN[kind].fuseMs;
-    const g: Live = { id: ++this.count, kind, from, land: along(num(yaw), a.metres), boomAt, endAt: boomAt + THROWN[kind].burnMs, burst: false, start };
+  toss(kind: Kind, by: string, yaw: number, launch: number, ids: string[], now: number): GameEvent {
+    const start: Live['start'] = {}, stood = this.bodies.get(by)?.at, path = fly(kind, yaw, launch, { walls: stood ? from(this.walls, stood) : [], ceiling: this.ceiling });
+    for (const id of ids) { const rel = this.between(by, id, now); if (rel) start[id] = { rel, pos: this.who(id).pos }; }
+    const boomAt = now + path.boom * 1000;
+    const g: Live = { id: ++this.count, kind, from: by, land: lands(kind, path), boomAt, endAt: boomAt + THROWN[kind].burnMs, burst: false, start };
     this.live.push(g);
-    return { t: 'grenade', n: g.id, kind, from, yaw: num(yaw), launch: num(launch), rel: this.seenBy(from, ids, now) };
+    return { t: 'grenade', n: g.id, kind, from: by, path, rel: this.seenBy(by, ids, now) };
   }
   /** Grenades going off now, and fires doing damage, with how far each player is from the middle. */
-  due(now: number): { n: number; kind: Kind; from: string; first: boolean; near: { id: string; metres: number; covered: boolean }[] }[] {
+  due(now: number): { n: number; kind: Kind; from: string; first: boolean; near: { id: string; metres: number; covered: Cover }[] }[] {
     const ready = this.live.filter((g) => now >= g.boomAt), out = ready.map((g) => {
       const first = !g.burst;
       g.burst = true;
@@ -149,8 +141,12 @@ export class Field {
     const d = sub(hit[1], hit[0]), k = (step[0] * d[0] + step[1] * d[1]) / (d[0] ** 2 + d[1] ** 2 || 1), slid = add(b.at, [d[0] * k, d[1] * k]);
     if (!wallBetween(this.walls, b.at, slid)) b.at = slid;
   }
-  /** Is there a marked wall between this player and a point this far from them? */
-  private covered(id: string, to: Vec) { const b = this.bodies.get(id); return !!b && !!wallBetween(this.walls, b.at, add(b.at, to)); }
+  /** Is there a marked wall between this player and a point this far from them? Low cover only helps if you duck. */
+  private covered(id: string, to: Vec): Cover {
+    const b = this.bodies.get(id); if (!b) return false;
+    const there = add(b.at, to);
+    return wallBetween(this.walls.filter((w) => !w[2]), b.at, there) ? 'wall' : wallBetween(this.walls.filter((w) => w[2]), b.at, there) ? 'low' : false;
+  }
   /** This player says they are standing in the middle of the zone. Each phone measures from there, so GPS being off by the same amount everywhere stops mattering. */
   mark(id: string, at?: Vec) { this.marks.set(id, at ?? this.who(id).pos); this.bodies.delete(id); this.follow(id); }
   marked(id: string) { return this.marks.has(id); }

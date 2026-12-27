@@ -13,7 +13,9 @@ import { addToRecord, clearRecord, DRONES, set, settings } from './settings';
 import { ARMOR, BANDAGE, DUCK, FAIR, LEVELS, REVIVE, MAKE_MS, PACKS, PART_ORDER, PARTS, POWERS, POWER_ORDER, RULES, WEAPONS, WEAPON_ORDER, type WeaponId, type Zone, ZONE, ZONE_ORDER, ZONES } from './catalog';
 import { act, areEnemies, burden, cantBuy, carryLimit, heldBy, helperOf, join, levelOf, loadOf, mayWatch, needsSpot, onBelt, powered, priceOf, ranking, setMode, sideOf as teamOf, start, teamScores, zoneTarget, type BuyId, type GameEvent, type Pellet, type Player, weightOf } from './rules';
 import { identify, LOOK_SIZE, metresAway, shapeOf, zoneAt } from './aim';
-import { along, launchFor, len, THROW, THROWN, type Kind, type Vec, type Wall } from './field';
+import { along, from as shifted, len, THROW, THROWN, type Kind, type Vec } from './field';
+import { CEILING, fly, launchFor, LOW } from './flight';
+import { plan, setupBody, setupHead, wallsLive, type Here, type Step } from './setup';
 import { Camera } from './camera';
 import { hostSession, joinSession, type Handlers, type Session } from './net';
 import { Motion, View } from './view';
@@ -35,7 +37,7 @@ const frost = new Frost($('pane'), $<HTMLCanvasElement>('view'));
 
 let session: Session | null = null;
 let practice = false;
-let screenName: 'home' | 'lobby' | 'play' | 'results' = 'home';
+let screenName: 'home' | 'setup' | 'lobby' | 'play' | 'results' = 'home';
 let shopOpen = false;
 let held: WeaponId = 'pistol';
 let mag = 0; // shown straight away, then corrected by the host
@@ -55,7 +57,7 @@ function show(s: typeof screenName) {
   document.body.dataset.screen = s;
   view.showGun = s === 'play' || s === 'home';
   if (view.onHome !== (s === 'home')) { view.setHome(s === 'home'); if (s === 'home') frost.reset(); }
-  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); duck(false); document.body.classList.remove('faint', 'real'); letGo(false); film.stop(); recorder.clear(); document.body.classList.remove('watching', 'replaying'); reviving(false); view.postIds().forEach((id) => view.dropPost(id)); view.setWalls([], zoneSpot); view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
+  if (s !== 'play') { trigger = false; view.aiming = false; openShop(false); openBag(false); putBack(); duck(false); document.body.classList.remove('faint', 'real'); letGo(false); film.stop(); recorder.clear(); document.body.classList.remove('watching', 'replaying'); reviving(false); view.postIds().forEach((id) => view.dropPost(id)); view.setWalls([], zoneSpot); view.preview(null, null, undefined, false); testAt = 0; view.clearGrenades(); view.clearDrones(); $('scope').hidden = true; $('hurt').classList.remove('bleeding'); view.lowered = false; }
 }
 let toastTimer = 0;
 function toast(t: string) {
@@ -98,7 +100,7 @@ async function enter(open: () => Promise<Session>, people: boolean) {
   if (!(await ready(people))) return;
   busy('Connecting');
   try { session = await open(); } catch (e) { busy(null); camera.rest(); toast((e as Error).message); return; }
-  busy('Loading weapons');
+  view.fx.load(); busy('Loading weapons');
   try { await view.load('pistol'); } catch { session.close(); session = null; busy(null); toast('The weapons did not load. Check your internet connection.'); return; }
   void (async () => { for (const w of WEAPON_ORDER) await view.load(w).catch(() => {}); await takePictures((w) => view.load(w)).catch(() => {}); refresh(); })();
   busy(null);
@@ -119,7 +121,7 @@ function leaveMatch() {
   if (session?.match.phase === 'live') saveRecord(false);
   session?.close(); session = null; practice = false; scan = null;
   document.body.classList.remove('scanning'); $('scan').hidden = true;
-  view.clearDrones(); view.clearGrenades(); camera.close(); void wake?.release(); wake = null;
+  step = null; testAt = 0; motion.forget(); view.clearDrones(); view.clearGrenades(); view.fx.clear(); camera.close(); void wake?.release(); wake = null;
   if (document.fullscreenElement) void document.exitFullscreen();
   held = 'pistol';
   show('home');
@@ -144,7 +146,7 @@ function applySettings() {
   const b = document.body;
   sound.setVolume(settings.volume / 100);
   wounds.amount = settings.blood; document.body.dataset.blood = settings.blood; if (settings.blood === 'off') wounds.clear();
-  view.steady = settings.soft; if (view.battery !== settings.battery) { view.battery = settings.battery; view.resize(); }
+  view.steady = settings.soft; view.tall = settings.tall * 0.0254 * 0.87; // about eye level if (view.battery !== settings.battery) { view.battery = settings.battery; view.resize(); }
   b.classList.toggle('lefty', settings.hand === 'left'); b.classList.toggle('bigbuttons', settings.buttons === 'large'); b.classList.toggle('soft', settings.soft);
   b.dataset.sight = settings.sight; b.dataset.sightsize = settings.sightSize;
 }
@@ -219,18 +221,60 @@ const droneShot = (m: Session['match'], id: string, hit: boolean, n: number): Ga
 
 // ---- The zone, and getting teammates up ----------------------------------------------------------
 let zoneSpot: Vec = [0, 0]; // by this phone's own count
-function placeZone() {
+/** Marks the shared spot. Everyone aims at the same thing while they do it, so all phones agree on directions too. */
+function placeZone(fresh = false) {
   const s = session; if (!s) return;
+  const m = s.match, lobbyNow = m.phase === 'lobby', first = s.host && lobbyNow && (fresh || m.facing === null);
+  if (lobbyNow) motion.aim(first ? motion.yaw : m.facing ?? motion.yaw);
   zoneSpot = [...motion.pos] as Vec; sentWhere = 0; tellWhere(performance.now());
-  s.send({ t: 'place' }); buzz(40); toast(s.host && s.match.phase === 'lobby' ? 'Marked. Everyone else marks the same spot now.' : 'Spot marked');
+  s.send({ t: 'place', ...(first ? { yaw: motion.yaw, fresh } : {}) }); buzz(40); sound.chime(true); toast(lobbyNow ? 'Lined up' : 'Spot marked');
+}
+/** The marked room, measured from where you stand. */
+function roomHere() {
+  const s = session, m = s?.match, on = !!m && !practice && !!me()?.placed;
+  return { walls: on && m!.walls.length ? shifted(m!.walls, [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]]) : [], ceiling: m?.indoor && !practice ? CEILING : 0 };
+}
+
+// ---- Setting up the room ------------------------------------------------------------------------
+let step: Step | null = null, lowCover = false, testAt = 0;
+function openSetup(to: Step | null) { step = to; view.showArc(null); if (!to) { view.fx.clear(); view.clearGrenades(); } if (session) { refresh(); $('setupbody').scrollTop = 0; } }
+/** The spot on the floor under the crosshair, from the shared spot. Null when aiming too high to tell. */
+function pointedAt(): Vec | null {
+  if (motion.pitch > -0.11) return null;
+  const far = view.tall / Math.tan(-motion.pitch), to = along(motion.yaw, far);
+  return far > 12 ? null : [motion.pos[0] - zoneSpot[0] + to[0], motion.pos[1] - zoneSpot[1] + to[1]];
+}
+/** Every frame: walls standing in the camera picture, the pin you are pointing with, the test throw. */
+function aimSetup(s: Session) {
+  const m = s.match, placed = !!me()?.placed, marking = step === 'walls' && placed && !scan, at = marking ? pointedAt() : null, real = (p: Vec): Vec => [p[0] + zoneSpot[0], p[1] + zoneSpot[1]];
+  view.setWalls(placed ? m.walls : [], zoneSpot, m.indoor, true);
+  view.preview(at && real(at), marking && m.corner ? real(m.corner) : null, lowCover ? LOW : undefined, m.indoor);
+  view.showArc(step === 'test' && placed && !testAt && !scan ? fly('frag', motion.yaw, launchNow(), roomHere()) : null);
+}
+function drawSetup(s: Session) {
+  if (!step) return;
+  const m = s.match, placed = !!me()?.placed;
+  if (!s.host) step = 'spot';
+  put($('setuphead'), setupHead(m, step, s.host));
+  const h: Here = { host: s.host, me: s.me, placed, at: step === 'walls' && placed ? pointedAt() : null, you: [motion.pos[0] - zoneSpot[0], motion.pos[1] - zoneSpot[1]], yaw: motion.yaw, low: lowCover, tall: settings.tall, esc };
+  put($('setupbody'), setupBody(m, step, h));
+  const live = document.getElementById('setuplive');
+  if (live) { put(live, wallsLive(m, h)); $('setupbody').querySelector<HTMLButtonElement>('[data-act="wall:corner"]')!.disabled = !h.at; }
+  $('reticle').hidden = step === 'people' || (step === 'spot' && placed);
+}
+function testThrow() {
+  if (testAt) return;
+  const path = fly('frag', motion.yaw, launchNow(), roomHere()), mark = (testAt = performance.now());
+  view.addGrenade(-1, 'frag', [0, 0], path, motion.pos); sound.pinSound(); buzz(30);
+  setTimeout(() => { if (testAt !== mark) return; testAt = 0; if (screenName !== 'setup') return; const at = view.grenades.get(-1)?.where, d = view.explode(-1); if (d !== null) { sound.explosion(d, at ? sideOf(at) : 0); buzz(200); } }, path.boom * 1000);
 }
 const TINT = { free: 0xf2f8fa, 1: 0xff6a13, 2: 0x7fb4d8 };
 /** Your own side is orange when everyone is for themselves; in teams, the team's colour. */
 const tintOf = (side: string, p: Player, teams: boolean) => (!side ? TINT.free : teams ? TINT[side as '1' | '2'] : side === teamOf(p) ? TINT[1] : TINT[2]);
 function drawGoal(s: Session, p: Player) {
   const m = s.match, z = m.zone, on = m.goal === 'zone', box = $('goal');
-  box.hidden = !on; $('herezone').hidden = !needsSpot(m) || p.placed || m.still; put($('herezone'), `I am standing ${on ? 'in the zone' : 'at the starting spot'}`);
-  view.setWalls(m.useWalls && p.placed ? m.walls : [], zoneSpot);
+  box.hidden = !on; $('herezone').hidden = !needsSpot(m) || p.placed || m.still; put($('herezone'), `I am standing on the ${on ? 'zone’s spot' : 'host’s spot'}`);
+  view.setWalls(m.useWalls && p.placed ? m.walls : [], zoneSpot, m.indoor);
   if (!on || !p.placed) { view.dropPost('zone'); if (on) { put(box.children[0] as HTMLElement, 'Go back to the zone'); put(box.children[1] as HTMLElement, 'Your phone lost its place'); } return; }
   const mine = teamOf(p), teams = m.mode === 'teams', dx = zoneSpot[0] - motion.pos[0], dy = zoneSpot[1] - motion.pos[1], far = Math.hypot(dx, dy), side = z.holder;
   view.setPost('zone', zoneSpot, m.radius, z.fought ? 0xff4b3a : tintOf(side, p, teams), p.inZone);
@@ -323,9 +367,13 @@ function tryFire() {
   mag--; magHoldUntil = now + 500;
   const shots = view.shotOffsets(held);
   lastAim = [];
-  const pellets = shots.map(findTarget).filter((x): x is Pellet => !!x);
+  const found = shots.map(findTarget), pellets = found.filter((x): x is Pellet => !!x), heavy = Math.min(1, w.damage / 90);
   s.send({ t: 'fire', weapon: held, pellets, yaw: motion.yaw, pitch: motion.pitch });
-  shots.forEach((o, i) => { if (i < 4) view.ownTracer(o, pellets[0]?.metres ?? 45); });
+  shots.forEach((o, i) => {
+    const hit = found[i], metres = hit?.metres ?? (i < 6 ? view.strike(o, heavy) : 45);
+    if (i < 4) view.ownTracer(o, metres);
+    if (hit && !practice && i < 3 && settings.blood !== 'off') view.mist(o, hit.metres);
+  });
   view.fire(); sound.gunshot(held); sound.shellDrop(held, held === 'sniper' ? 0.57 : held === 'shotgun' ? 0.38 : 0); buzz(Math.min(60, 12 + w.damage * w.pellets * 0.35));
   drawAmmo();
 }
@@ -335,7 +383,7 @@ function findTarget(o: { x: number; y: number }): Pellet | null {
   lastAim.push({ x: sx, y: sy });
   if (practice) {
     const d = view.droneAt(o);
-    if (d) view.burst(d.point, false);
+    if (d) { view.hitSparks(d.point); view.knock(d.id, d.point.clone().normalize(), Math.min(5, 1 + WEAPONS[held].damage / 22)); }
     return d && { targetId: d.id, zone: d.zone, metres: d.metres };
   }
   const others = Object.values(session!.match.players).filter((p) => p.id !== session!.me && p.online);
@@ -468,6 +516,7 @@ function incoming(e: Extract<GameEvent, { t: 'shot' }>) {
   const way = view.place(-Math.sin(e.yaw) * Math.cos(e.pitch), Math.cos(e.yaw) * Math.cos(e.pitch), Math.sin(e.pitch));
   const to = hitMe ? new THREE.Vector3(0.08, -0.25, -0.1).applyQuaternion(view.look) : from.clone().addScaledVector(way, far + 25);
   view.muzzleFlash(from); view.tracer(from, to, true);
+  if (!hitMe) view.stray(from, way);
   // How close did it pass?
   const past = from.clone().addScaledVector(way, Math.max(0, -from.dot(way)));
   if (!hitMe && from.dot(way) < 0 && past.length() < 2.5) view.rattled = Math.min(1.2, view.rattled + 0.45); // close misses rattle you
@@ -540,7 +589,7 @@ function onEvent(e: GameEvent) {
       if (e.weapon in THROWN) lastAim = [];
       if (e.cause) sound.hitSound('out'); else hitMark(e);
       if (e.out && !e.cause) sendReplay(e.to);
-      if (e.out) { notice(`${nameOf(e.to)} ${e.cause ? 'bled out' : 'is out'}${e.zone === 'head' ? ', headshot' : ''}${e.cause ? ` +${e.points}` : ''}`); buzz([30, 40, 60]); const d = view.drones.get(e.to); if (d) view.burst(d.pos, true); }
+      if (e.out) { notice(`${nameOf(e.to)} ${e.cause ? 'bled out' : 'is out'}${e.zone === 'head' ? ', headshot' : ''}${e.cause ? ` +${e.points}` : ''}`); buzz([30, 40, 60]); if (view.drones.has(e.to)) view.crash(e.to); }
     }
     if (e.to === mine) {
       sound.hurtSound(); buzz(e.out ? [200, 60, 300] : 90); view.rattled = Math.min(1.2, view.rattled + 0.5);
@@ -552,7 +601,7 @@ function onEvent(e: GameEvent) {
     if (e.cause) feed(`${nameOf(e.to)} bled out`);
     else if (e.out) feed(e.from === e.to ? `${nameOf(e.to)} got caught in ${e.to === mine ? 'your' : 'their'} own ${e.weapon === 'fire' ? 'fire' : 'grenade'}` : `${nameOf(e.from)} tagged ${e.to === mine ? 'you' : nameOf(e.to)}${e.weapon === 'frag' ? ' with a grenade' : e.weapon === 'fire' ? ' with fire' : ''}`);
   } else if (e.t === 'shot') { if (e.from !== mine) { const at = e.rel?.[mine]; sound.gunshot(e.weapon, true, at ? len(at) : 25, at ? sideOf(at) : 0); incoming(e); } }
-  else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.yaw, e.launch, motion.pos); if (e.from !== mine) sound.pinSound(0.25); }
+  else if (e.t === 'grenade') { const at: Vec | undefined = e.from === mine ? [0, 0] : e.rel[mine]; if (at) view.addGrenade(e.n, e.kind, at, e.path, motion.pos); if (e.from !== mine) sound.pinSound(0.25); }
   else if (e.t === 'flashed') { if (e.to === mine) blinded(e.power); else { if (e.from === mine) feed(`You blinded ${nameOf(e.to)}`); const d = drones.get(e.to); if (d && practice) d.shootAt = d.throwAt = Math.max(d.shootAt, session!.now() + 5000 * e.power); } }
   else if (e.t === 'boom') { flashAt = view.grenades.get(e.n)?.where ?? null; const d = view.explode(e.n), side = flashAt ? sideOf(flashAt) : 0; if (e.kind === 'flash') sound.flashSound(d ?? 40, 0, side); else if (e.kind === 'fire') sound.fireSound(d ?? 40, side); else { sound.explosion(d ?? 40, side); if (d !== null && d < 12 && !me()?.outUntil) { const power = (1 - d / 12) * (isLow() ? 0.5 : 1); sound.deafen(power); view.rattled = Math.min(1.2, view.rattled + power); if (isLow()) view.shake *= 0.5; } } if (d !== null && d < 15) buzz(Math.round(400 / (1 + d / 4))); }
   else if (e.t === 'bought' && e.id === mine) { sound.chime(true); buzz(20); }
@@ -575,7 +624,7 @@ function onEvent(e: GameEvent) {
   else if (e.t === 'dressed' && e.id === mine) { wounds.wipe(); sound.chime(true); notice('Bleeding stopped'); }
   else if (e.t === 'made' && e.id === mine) { sound.chime(true); buzz(30); notice('Molotov ready. It is in your bag'); }
   else if (e.t === 'found' && e.id === mine) { sound.switchSound(); notice(`You found ${e.rounds} loose rounds`); }
-  else if (e.t === 'start') { film.stop(); recorder.clear(); wounds.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
+  else if (e.t === 'start') { film.stop(); recorder.clear(); wounds.clear(); view.fx.clear(); recorded = false; view.rattled = 0; mag = WEAPONS.pistol.mag; held = 'pistol'; view.hold('pistol'); magHoldUntil = 0; notice(practice ? 'Tap anywhere to shoot' : 'Go'); $('feed').textContent = ''; }
   else if (e.t === 'over') { saveRecord(true); sound.chime(true); buzz(400); }
 }
 
@@ -585,34 +634,30 @@ function put(el: HTMLElement, html: string) { if (el.dataset.html !== html) { el
 function refresh() {
   const s = session;
   if (!s) return;
-  const want = s.match.phase === 'live' ? 'play' : s.match.phase === 'over' ? 'results' : 'lobby';
+  if (s.match.phase !== 'lobby') step = null;
+  motion.indoors = s.match.indoor && !practice;
+  const want = s.match.phase === 'live' ? 'play' : s.match.phase === 'over' ? 'results' : step ? 'setup' : 'lobby';
   if (want !== screenName) { if (want === 'play') stopScan(); show(want); }
-  if (want === 'lobby') lobby(s); else if (want === 'results') results(s); else hud(s);
+  if (want === 'lobby') lobby(s); else if (want === 'setup') drawSetup(s); else if (want === 'results') results(s); else hud(s);
 }
 
-/** A small plan of the marked walls, north up, with the shared spot as a dot. */
-function wallMap(walls: Wall[]) {
-  const all = [[0, 0] as Vec, ...walls.flat()], xs = all.map((p) => p[0]), ys = all.map((p) => -p[1]), pad = 2, x = Math.min(...xs) - pad, y = Math.min(...ys) - pad, w = Math.max(...xs) + pad - x, h = Math.max(...ys) + pad - y, n = (v: number) => Number(v).toFixed(2);
-  return `<svg class="plan" role="img" aria-label="Plan of the marked walls" viewBox="${n(x)} ${n(y)} ${n(w)} ${n(h)}">${walls.map(([a, b]) => `<path d="M${n(a[0])} ${n(-a[1])}L${n(b[0])} ${n(-b[1])}"/>`).join('')}<circle cx="0" cy="0" r="${n(Math.max(w, h) / 45)}"/></svg>`;
-}
 function lobby(s: Session) {
   const m = s.match, all = Object.values(m.players), teams = m.mode === 'teams';
   const needScan = all.length > 2 && all.some((p) => !p.look);
-  const zone = m.goal === 'zone', spot = needsSpot(m), unmarked = spot && all.some((p) => !p.placed), here = zone ? 'zone' : 'starting spot';
+  const zone = m.goal === 'zone', spot = needsSpot(m), unmarked = spot && all.some((p) => !p.placed), my = me();
   const uneven = teams && (!all.some((p) => p.team === 1) || !all.some((p) => p.team === 2));
-  const why = all.length < 2 ? 'Waiting for another player' : uneven ? 'Each team needs a player' : needScan ? 'Scan every outfit first' : unmarked ? `Everyone marks the ${here} first` : m.useWalls && !m.walls.length ? 'Mark a wall, or turn walls off' : '';
+  const why = all.length < 2 ? 'Waiting for another player' : uneven ? 'Each team needs a player' : needScan ? 'Scan every outfit first' : unmarked ? 'Everyone lines up their phone first' : '';
   const option = (label: string, a: string, on: boolean) => `<button class="quiet" data-act="${a}" aria-pressed="${on}">${label}</button>`;
   put($('lobby'), `
     <h2>${s.host ? 'Your match' : 'Match lobby'}</h2>
     ${s.host ? `<div class="code"><img alt="Scan to join" src="${qr}"><div>Others scan this, or type<strong>${s.code}</strong></div></div>` : ''}
-    <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}${spot ? (p.placed ? ', spot marked' : ', spot not marked') : ''}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
+    <h3>Players</h3><ul class="list">${all.map((p) => `<li><span class="${teams ? `t${p.team}` : ''}">${esc(p.name)}${p.id === s.me ? ' (you)' : ''}<small>${p.look ? 'Outfit scanned' : 'Outfit not scanned'}${spot ? (p.placed ? ', lined up' : ', not lined up') : ''}</small></span>${p.id === s.me ? (teams ? `<button class="quiet" data-act="team">Switch team</button>` : '') : `<button data-act="scan:${p.id}">${p.look ? 'Rescan' : 'Scan'}</button>`}</li>`).join('')}</ul>
     <p class="note">Scanning teaches the game who is who by clothing. With three or more players, wear clearly different colours.</p>
-    ${spot ? `<h3>The ${here}</h3><p>${s.host ? (zone ? 'Pick a spot everyone can reach. Stand in the middle of it and tap the button.' : 'Pick a spot everyone can walk to, stand on it and tap the button. Each phone measures the walls from there.') : m.players.p1?.placed ? 'Stand on the exact same spot as the host and tap the button.' : 'The host marks it first.'} Leave a jacket or a cone there.</p><button style="margin-top:10px" class="${me()?.placed ? 'quiet' : ''}" data-act="place" ${!s.host && !m.players.p1?.placed ? 'disabled' : ''}>${me()?.placed ? (s.host ? `Move it here${m.walls.length ? ' and clear the walls' : ''}` : 'Mark it again') : s.host ? 'Mark this spot' : 'I am standing on it'}</button>` : ''}
-    ${m.useWalls ? `<h3>Walls</h3>${m.walls.length ? wallMap(m.walls) : ''}<p>${m.walls.length ? `${m.walls.length} marked. ` : ''}${!s.host ? 'The host walks along each wall to mark it. Blasts can’t go through them.' : !me()?.placed ? 'Mark the starting spot first.' : m.corner ? 'Walk along the wall. Tap at every corner, then at the end.' : 'Stand against one end of a wall and tap the button.'}</p>${s.host && me()?.placed ? `<div class="row" style="margin-top:10px">${m.corner ? '<button data-act="wall:corner">Corner here</button><button data-act="wall:end">Wall ends here</button>' : '<button data-act="wall:corner">Wall starts here</button>'}</div>${m.walls.length || m.corner ? '<div class="row" style="margin-top:10px"><button class="quiet" data-act="wall:undo">Undo the last one</button><button class="quiet" data-act="wall:clear">Clear all</button></div>' : ''}` : ''}` : ''}
+    <h3>The room</h3>${m.walls.length ? plan(m.walls) : ''}<p>${s.host ? (m.walls.length ? `${m.walls.length} walls marked. Grenades bounce off them, and they stop blasts.` : zone ? 'Mark where the zone is. You can also mark the walls, so grenades bounce off them.' : 'Mark your walls and grenades bounce off them and blasts stop at them. Takes a minute or two.') : spot || m.players.p1?.placed ? (my?.placed ? 'Your phone is lined up with the host’s.' : 'Stand where the host stood and line up your phone, so everyone’s walls are in the same place.') : 'The host can mark the walls here.'}</p>${s.host ? `<button class="${m.walls.length ? 'quiet' : ''}" style="margin-top:10px" data-act="setup:${my?.placed ? (m.walls.length ? 'people' : 'walls') : 'spot'}">${m.walls.length ? 'Change the room' : 'Set up the room'}</button>${m.walls.length ? '<button class="quiet" style="margin:10px 0 0 10px" data-act="wall:clear">Play without walls</button>' : ''}` : m.players.p1?.placed ? `<button class="${my?.placed ? 'quiet' : 'big'}" style="margin-top:10px" data-act="setup:spot">${my?.placed ? 'Line up again' : 'Line up my phone'}</button>` : ''}
     <h3>Rules</h3><p>${zone ? `First to hold the zone for ${zoneTarget(m)} seconds wins. ` : ''}${teams ? 'At zero health you go down, and a teammate can get you up. ' : ''}You can come back ${RULES.lives} times. After that you are out for good. Wounds bleed until you bandage them, and lost health stays lost. Better aim pays more points.</p>${m.real || s.host ? `<p class="note" style="margin-top:8px">${m.real ? `This match is realistic. ${REAL.replace('Realistic: n', 'N')}` : REAL}.</p>` : ''}
     <h3>Location</h3>${motion.gps ? `<p>On, accurate to about ${Math.round(motion.gps.acc)} m.</p>` : `<button class="quiet" data-act="gps">Turn on location</button><p class="note" style="margin-top:8px">Grenades and incoming fire use it to know where everyone is. It is shared only with players in this match. Best outdoors.</p>`}
     <h3>Kill cam and watching</h3><p>${m.film ? 'On. If you knock someone out they see the last two seconds through your camera, and eliminated players can watch. Nothing is saved. You can stop sharing yours in Settings.' : 'Off. No camera pictures leave anyone’s phone.'}</p>${s.host ? `<div class="row" style="margin-top:10px">${option('On', 'film:1', m.film)}${option('Off', 'film:0', !m.film)}</div>` : ''}
-    ${s.host ? `<h3>Real walls</h3><p>${m.useWalls ? 'Walls you mark stop grenades, flashbangs and fire.' : 'Off. Blasts go by distance only, even through walls.'}</p><div class="row" style="margin-top:10px">${option('Mark walls', 'walls:1', m.useWalls)}${option('Off', 'walls:0', !m.useWalls)}</div><h3>Match</h3><div class="row" style="margin-bottom:10px">${option('Most points', 'goal:tags', !zone)}${option('Hold the zone', 'goal:zone', zone)}</div>${zone ? `<div class="row" style="margin-bottom:10px">${ZONE.sizes.map((n) => option(`${n * 2} m wide`, `radius:${n}`, m.radius === n)).join('')}</div>` : ''}<div class="row">${option('Everyone for themselves', 'mode:solo', !teams)}${option('Teams', 'mode:teams', teams)}</div><div class="row" style="margin-top:10px">${RULES.matchMinutes.map((n) => option(`${n} min`, `mins:${n}`, m.minutes === n)).join('')}</div><div class="row" style="margin-top:10px">${option('Standard rules', 'real:0', !m.real)}${option('Realistic rules', 'real:1', m.real)}</div>` : ''}
+    ${s.host ? `<h3>Match</h3><div class="row" style="margin-bottom:10px">${option('Most points', 'goal:tags', !zone)}${option('Hold the zone', 'goal:zone', zone)}</div>${zone ? `<div class="row" style="margin-bottom:10px">${ZONE.sizes.map((n) => option(`${n * 2} m wide`, `radius:${n}`, m.radius === n)).join('')}</div>` : ''}<div class="row">${option('Everyone for themselves', 'mode:solo', !teams)}${option('Teams', 'mode:teams', teams)}</div><div class="row" style="margin-top:10px">${RULES.matchMinutes.map((n) => option(`${n} min`, `mins:${n}`, m.minutes === n)).join('')}</div><div class="row" style="margin-top:10px">${option('Standard rules', 'real:0', !m.real)}${option('Realistic rules', 'real:1', m.real)}</div>` : ''}
     <div class="actions">${s.host ? `<button class="big" data-act="start" ${why ? 'disabled' : ''}>${why || 'Start match'}</button>` : '<p>The host starts the match.</p>'}<button class="quiet" data-act="page:settings">Settings</button><button class="quiet" data-act="leave">Leave</button></div>`);
 }
 
@@ -732,8 +777,13 @@ document.addEventListener('click', (e) => {
   if (a === 'goal') s.direct((m) => { m.goal = arg === 'zone' ? 'zone' : 'tags'; });
   if (a === 'radius') s.direct((m) => { m.radius = Number(arg); });
   if (a === 'place') placeZone();
-  if (a === 'walls') s.direct((m) => { m.useWalls = arg === '1'; m.corner = null; });
-  if (a === 'wall') { sentWhere = 0; tellWhere(performance.now()); buzz(40); s.send({ t: 'wall', do: arg as 'corner' }); }
+  if (a === 'fresh') placeZone(true);
+  if (a === 'setup') openSetup((arg || null) as Step | null);
+  if (a === 'indoor') s.direct((m) => { m.indoor = arg === '1'; });
+  if (a === 'low') { lowCover = arg === '1'; drawSetup(s); }
+  if (a === 'tall') { set('tall', String(Math.max(40, Math.min(82, settings.tall + Number(arg))))); applySettings(); drawSetup(s); }
+  if (a === 'testthrow') testThrow();
+  if (a === 'wall') { sentWhere = 0; tellWhere(performance.now()); buzz(40); const at = arg === 'corner' ? pointedAt() : null; if (arg !== 'corner' || at) s.send({ t: 'wall', do: arg as 'corner', ...(at ? { at, low: lowCover } : {}) }); }
   if (a === 'watch') watch(Number(arg));
   if (a === 'film') s.direct((m) => { m.film = arg === '1'; });
   if (a === 'giveup') s.send({ t: 'giveup' });
@@ -764,15 +814,16 @@ function frame() {
   const now = performance.now(), s = session;
   motion.frame();
   if (s && practice && drones.size) runDrones();
-  if (s) { tellWhere(now); warn(view.runGrenades(motion.pos), now); view.runPosts(motion.pos); }
-  if (cooking && inHand) view.showArc(launchNow(), motion.heading, inHand);
+  if (s) { tellWhere(now); const near = view.runGrenades(motion.pos); if (screenName === 'play') warn(near, now); view.runPosts(motion.pos); }
+  if (cooking && inHand) view.showArc(fly(inHand, motion.yaw, launchNow(), roomHere()), inHand);
+  if (screenName === 'setup' && s) aimSetup(s);
   if (trigger) tryFire();
   if (view.onHome) view.pane = $('pane').getBoundingClientRect();
   view.frame(); if (screenName === 'play') { record(now); film.frame(now); const p = me(); wounds.frame(now, !!p && p.bleed > 0 && !p.outUntil); }
   if (view.onHome) frost.frame(now);
   const c = view.crouch; camera.video.style.transform = camera.zoom > 1.001 || c > 0.01 ? `translateY(${-c * 7}%) scale(${camera.zoom * (1 + c * 0.16)})` : '';
   if (scan) runScan(now);
-  if (now - slow > 80) { slow = now; if (screenName === 'play' && s) everySoOften(s); else drawMarks(!!scan); }
+  if (now - slow > 80) { slow = now; if (screenName === 'play' && s) everySoOften(s); else { drawMarks(!!scan); if (screenName === 'setup' && s) drawSetup(s); } }
 }
 let beatAt = 0, winded = 0;
 let was: { pos: [number, number]; at: number } = { pos: [0, 0], at: 0 }, speed = 0;
@@ -838,6 +889,8 @@ function drawMarks(on: boolean) {
   }
 }
 
+view.onBounce = (at, speed, on, kind) => { const from = view.fx.site.localToWorld(at.clone()); sound.clink(from.length(), from.normalize().applyQuaternion(view.look.clone().invert()).x, on, speed, kind === 'fire'); };
+view.fx.onThud = (at, speed) => { const from = view.fx.site.localToWorld(at.clone()); sound.crash(from.length(), from.normalize().applyQuaternion(view.look.clone().invert()).x, speed); };
 applySettings();
 showcase(0);
 show('home');

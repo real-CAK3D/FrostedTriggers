@@ -3,7 +3,8 @@
 import {
   ARMOR, ARMOR_KG, ArmorId, damageAt, DUCK, LEVELS, BANDAGE, MAKE_MS, PACKS, PART_ORDER, type PartId, PARTS, PowerId, POWERS, FAIR, REVIVE, RULES, WeaponId, WEAPONS, Zone, ZONE, ZONE_ORDER, ZONES,
 } from './catalog';
-import { KINDS, THROW, THROWN, type Kind, type Vec, type Wall, type Where } from './field';
+import { KINDS, THROW, THROWN, type Kind, type Cover, type Vec, type Wall, type Where } from './field';
+import type { Flight } from './flight';
 
 export interface Ammo { mag: number; reserve: number }
 export interface Player {
@@ -76,7 +77,9 @@ export interface Match {
   real: boolean; // realistic rules
   film: boolean; // kill cam and watching others
   goal: 'tags' | 'zone';
-  useWalls: boolean; // marked walls stop blasts
+  useWalls: boolean; // there are marked walls, which stop blasts
+  indoor: boolean; // a ceiling, and no GPS
+  facing: number | null; // the direction the host faced when marking the spot. Everyone else faces the same thing
   walls: Wall[];
   corner: Vec | null; // the wall being marked goes on from here
   radius: number; // of the zone, in metres
@@ -102,8 +105,8 @@ export type Action =
   | { t: 'giveup' }
   | { t: 'pull' } // pulled the trigger while out
   | { t: 'watch'; id: string }
-  | { t: 'place' } // standing at the marked spot, which is the middle of the zone if there is one; the host's Field handles it
-  | { t: 'wall'; do: 'corner' | 'end' | 'undo' | 'clear' } // host only, also handled there
+  | { t: 'place'; yaw?: number; fresh?: boolean } // standing at the marked spot, which is the middle of the zone if there is one; the host's Field handles it
+  | { t: 'wall'; do: 'corner' | 'stop' | 'undo' | 'clear'; at?: Vec; low?: boolean } // host only, also handled there
   | { t: 'duck'; on: boolean }
   | { t: 'sell'; weapon: WeaponId }
   | { t: 'hold'; weapon: WeaponId }
@@ -123,7 +126,7 @@ export type GameEvent =
   | { t: 'found'; id: string; rounds: number }
   // yaw and pitch: which way it went. rel: where the shooter is, seen from each player.
   | { t: 'shot'; from: string; weapon: WeaponId; yaw?: number; pitch?: number; hit?: string[]; rel?: Record<string, Vec> }
-  | { t: 'grenade'; n: number; kind: Kind; from: string; yaw: number; launch: number; rel: Record<string, Vec> }
+  | { t: 'grenade'; n: number; kind: Kind; from: string; path: Flight; rel: Record<string, Vec> }
   | { t: 'boom'; n: number; kind: Kind }
   | { t: 'flashed'; from: string; to: string; power: number }
   | { t: 'back'; id: string; left: number }
@@ -132,7 +135,7 @@ export type GameEvent =
   | { t: 'start' }
   | { t: 'over' };
 
-export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', useWalls: false, walls: [], corner: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
+export const newMatch = (): Match => ({ phase: 'lobby', mode: 'solo', real: false, film: true, goal: 'tags', useWalls: false, walls: [], corner: null, indoor: false, facing: null, radius: 8, still: false, zone: freshZone(0), minutes: 5, endsAt: 0, now: 0, players: {} });
 
 const starterGuns = (): Player['guns'] => ({ pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } });
 
@@ -463,7 +466,7 @@ export function useThrow(m: Match, id: string, kind: Kind, now: number): boolean
 }
 
 /** A grenade goes off, or a fire burns. It reaches enemies and whoever threw it. */
-export function blast(m: Match, from: string, kind: Kind, near: { id: string; metres: number; covered?: boolean }[], now: number): GameEvent[] {
+export function blast(m: Match, from: string, kind: Kind, near: { id: string; metres: number; covered?: Cover }[], now: number): GameEvent[] {
   const p = m.players[from], k = THROWN[kind];
   if (!p || m.phase !== 'live') return [];
   const events: GameEvent[] = [];
@@ -471,7 +474,7 @@ export function blast(m: Match, from: string, kind: Kind, near: { id: string; me
     const target = m.players[id];
     if (!target || !target.online || target.outUntil || target.safeUntil > now || metres >= k.radius) continue;
     if (id !== from && !canHit(m, p, target)) continue;
-    if (covered) { if (kind !== 'fire') events.push({ t: 'covered', id, from, kind }); continue; }
+    if (covered === 'wall' || (covered === 'low' && isDown(target, now))) { if (kind !== 'fire') events.push({ t: 'covered', id, from, kind }); continue; }
     const ducked = kind !== 'fire' && isDown(target, now); // getting low is no help against flames
     if (kind === 'flash') { events.push({ t: 'flashed', from, to: id, power: (1 - (metres / k.radius) * 0.7) * (ducked ? DUCK.flash : 1) }); if (areEnemies(p, target)) pay(p, 10, events); }
     else events.push(...hurt(m, p, target, kind === 'fire' ? k.damage : k.damage * (1 - metres / k.radius) * (ducked ? DUCK.blast : 1), 'chest', kind, now, ducked));

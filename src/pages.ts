@@ -47,12 +47,14 @@ const guide = () => `
   <h3>Kill cam and watching</h3>
   <p>When somebody knocks you out, you see the last two seconds through their camera. Out of lives, you can watch whoever is still playing. In team matches you can only watch your own team.</p>
   <h3>Hold the zone</h3>
-  <p>The host picks a real spot. Before the match everyone stands in the middle of it and taps the button, so each phone knows where it is. Leave a jacket or a cone there.</p>
+  <p>The host marks a real spot in Set up the room, and everyone lines up their phone there. Leave a jacket or a cone on it.</p>
   <p>Stand in the zone with no enemies for ${ZONE.takeMs / 1000} seconds to take it, then stay to run up time. If both sides are inside, nobody scores. When you are out, walk out of the zone to come back.</p>
   <h3>Getting hit</h3>
   <p>Bullets leave holes and cracks in your screen, and blood runs down it for as long as you bleed. A bandage stops the bleeding and wipes most of the blood away. The holes stay until you lose the life or a teammate gets you up.</p>
-  <h3>Real walls</h3>
-  <p>Shots never go through walls, because your camera can't see through them. Blasts can, unless the host turns on Mark walls. The host walks along each wall and taps at its corners, and everyone marks the same starting spot. Then a wall between you and a grenade, flashbang or fire keeps you safe. Phones can be a few metres off, so mark big walls and long cars, not thin posts.</p>
+  <h3>Set up the room</h3>
+  <p>The host opens Set up the room in the lobby. Stand on a spot, aim at something that won't move and tap. Then point at the bottom corners of each wall and tap those. The walls appear in the camera as you go.</p>
+  <p>Every other player taps Line up my phone, stands on the same spot and aims at the same thing. The last step throws a test grenade so you can check it bounces where the wall really is.</p>
+  <p>Grenades then bounce off your walls, and a wall between you and a blast keeps you safe. Low cover, like a sofa, only helps if you duck. Phones lose track slowly as you walk around, so line up again between matches.</p>
   <h3>Get better gear</h3>
   <p>Points buy ammo, armor, bandages and guns. Your score also raises your level, up to ${LEVELS.length}, which unlocks heavier weapons. Everything has a weight, so you can't carry it all.</p>
   <h3>Keep it on your phone</h3>
